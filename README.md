@@ -10,7 +10,7 @@ on every screen. ActiveScreen is a tiny tray app that changes that:
 | --- | --- | --- |
 | <kbd>Win</kbd> | Start opens on the main screen | Start opens on the screen your cursor is on |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Windows from all screens | Only windows on the screen your cursor is on |
-| Three-finger swipe left/right | Windows from all screens | Only windows on the screen your cursor is on |
+| Three-finger swipe left/right | Windows from all screens | Only windows on the screen your cursor is on (Windows' own *Switch apps* when only one screen is connected) |
 
 **With only one monitor connected, Windows behaves exactly as normal**: Start, Alt+Tab and
 swipes all use Windows' own behavior and screens. Unplug your second screen and nothing changes; plug it back in and
@@ -38,15 +38,17 @@ Explorer restarts once while the script runs, so the taskbar disappears for a se
 
 ## Touchpad swipes on the current screen only
 
-`setup.ps1` sets three-finger **swipe left/right** to send <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>,
-which ActiveScreen turns into "previous/next window on this screen". Each swipe switches straight to the
-window, with no extra panel, like a Mac. Keep swiping within about 1.5 seconds to keep moving through the same list.
-With a single monitor, a swipe does Windows' own app switch, as normal.
-Swipe up (Task view) and down (Show desktop) are not changed.
+- **Two or more screens:** three-finger **swipe left/right** switches to the previous/next window on
+  the screen your cursor is on, straight to the window, like a Mac. Keep swiping within about
+  1.5 seconds to keep moving through the same list.
+- **One screen:** swipes are Windows' own *Switch apps*, with its animation, exactly as before.
 
-If you had already customised your swipes, the script leaves them alone. Set them yourself in
-**Settings → Bluetooth & devices → Touchpad → Advanced gestures**: Swipe left / Swipe right →
-*Custom shortcut* → *Start recording* → press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> (or <kbd>→</kbd>).
+ActiveScreen switches between the two by itself when a screen is plugged in or out. It uses the
+same touchpad setting Windows Settings writes (swipe left/right → *Custom shortcut*
+<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> while more than one screen
+is connected, *Switch apps* otherwise). When ActiveScreen exits, or you sign out, it puts *Switch apps*
+back. Swipe up (Task view) and down (Show desktop) are never changed, and a swipe you set to
+anything else yourself is left alone.
 
 You can also press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>â†</kbd>/<kbd>â†’</kbd> yourself.
 This shortcut is ActiveScreen's own, so it also works with a single screen.

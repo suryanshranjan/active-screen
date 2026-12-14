@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
 
 namespace ActiveScreen
 {
@@ -110,7 +110,7 @@ namespace ActiveScreen
             menu.Items.Add(Toggle("Alt+Tab shows only this screen's windows", "PerScreenAltTab", _hook.AltTabEnabled,
                 delegate(bool on) { _hook.AltTabEnabled = on; }));
             menu.Items.Add(Toggle("Win+Ctrl+Alt+Left/Right switches on this screen (touchpad swipes)", "SwipeShortcuts", _hook.GestureEnabled,
-                delegate(bool on) { _hook.GestureEnabled = on; }));
+                delegate(bool on) { _hook.GestureEnabled = on; Swipes.Apply(on && Monitors.Multi()); }));
             menu.Items.Add(new ToolStripSeparator());
             var autostart = new ToolStripMenuItem("Start with Windows");
             autostart.Checked = IsAutostart();
@@ -131,6 +131,9 @@ namespace ActiveScreen
             _icon.Visible = true;
 
             SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
+            SystemEvents.SessionEnding += OnSessionEnding;
+            Swipes.Apply(_hook.GestureEnabled && Monitors.Multi());
             _hook.Start();
         }
 
@@ -145,6 +148,30 @@ namespace ActiveScreen
                 apply(item.Checked);
             };
             return item;
+        }
+
+        private System.Windows.Forms.Timer _displayTimer;
+
+        // A monitor was plugged in or out. Windows sends several of these; act once things settle.
+        private void OnDisplaysChanged(object sender, EventArgs e)
+        {
+            if (_displayTimer == null)
+            {
+                _displayTimer = new System.Windows.Forms.Timer();
+                _displayTimer.Interval = 700;
+                _displayTimer.Tick += delegate
+                {
+                    _displayTimer.Stop();
+                    Swipes.Apply(_hook.GestureEnabled && Monitors.Multi());
+                };
+            }
+            _displayTimer.Stop();
+            _displayTimer.Start();
+        }
+
+        private void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            Swipes.Apply(false); // Windows' own swipes until ActiveScreen runs again
         }
 
         private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
@@ -214,6 +241,9 @@ namespace ActiveScreen
         public void Dispose()
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
+            SystemEvents.SessionEnding -= OnSessionEnding;
+            Swipes.Apply(false); // leave Windows' own swipes behind
             _hook.Dispose();
             _launcher.Dispose();
             _switcher.Dispose();
@@ -448,6 +478,62 @@ namespace ActiveScreen
     }
 
     // ------------------------------------------------------------------ per-screen switcher
+
+    // Three-finger swipe left/right: Windows' own "Switch apps" (with its animation) on a single
+    // screen; Win+Ctrl+Alt+Left/Right (per-screen switching) while more than one screen is connected.
+    // Uses the same values Windows Settings writes. A swipe that someone set to anything else is never touched.
+    internal static class Swipes
+    {
+        private const string Key = @"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
+        private const int SwitchApps = 1, CustomShortcut = 65535;
+        private const int LeftKeys = (0x25 << 16) | 0x15, RightKeys = (0x27 << 16) | 0x15; // Ctrl+Win+Alt+arrow
+
+        public static void Apply(bool perScreen)
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(Key, true))
+                {
+                    if (k == null) return; // no precision touchpad
+                    bool changed = Set(k, "ThreeFingerLeft", "ThreeFingerLeftKeyParams", LeftKeys, perScreen);
+                    changed |= Set(k, "ThreeFingerRight", "ThreeFingerRightKeyParams", RightKeys, perScreen);
+                    if (changed && perScreen)
+                    {
+                        if (k.GetValue("ThreeFingerUp") == null) k.SetValue("ThreeFingerUp", 2, RegistryValueKind.DWord);
+                        if (k.GetValue("ThreeFingerDown") == null) k.SetValue("ThreeFingerDown", 3, RegistryValueKind.DWord);
+                        k.SetValue("ThreeFingerSlideEnabled", CustomShortcut, RegistryValueKind.DWord);
+                    }
+                    if (changed)
+                    {
+                        IntPtr r;
+                        Native.SendMessageTimeoutString(new IntPtr(0xffff), 0x1A, IntPtr.Zero, "PrecisionTouchPad", 2, 500, out r);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static bool Set(RegistryKey k, string action, string keysName, int keys, bool perScreen)
+        {
+            object a = k.GetValue(action);
+            object p = k.GetValue(keysName);
+            bool isNative = a == null || (a is int && (int)a == SwitchApps);
+            bool isOurs = a is int && (int)a == CustomShortcut && p is int && (int)p == keys;
+            if (!isNative && !isOurs) return false; // the user's own choice: leave it
+            if (perScreen && isNative)
+            {
+                k.SetValue(keysName, keys, RegistryValueKind.DWord);
+                k.SetValue(action, CustomShortcut, RegistryValueKind.DWord);
+                return true;
+            }
+            if (!perScreen && isOurs)
+            {
+                k.SetValue(action, SwitchApps, RegistryValueKind.DWord);
+                return true;
+            }
+            return false;
+        }
+    }
 
     internal static class Monitors
     {
@@ -1445,6 +1531,8 @@ namespace ActiveScreen
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc fn, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr h);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessageTimeoutString(IntPtr h, int msg, IntPtr w, string l, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
         [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr64(IntPtr h, int index);
         [DllImport("user32.dll", EntryPoint = "GetClassLongW")] private static extern uint GetClassLong32(IntPtr h, int index);
