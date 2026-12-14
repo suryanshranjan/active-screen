@@ -1,11 +1,21 @@
-// ActiveScreen - make the Windows key open Start on the monitor your cursor is on.
+﻿// ActiveScreen - make each monitor behave like its own screen on Windows.
+//
+//  * Win key opens Start on the monitor under the cursor.
+//  * Alt+Tab only switches between windows on the monitor under the cursor.
+//  * Win+Ctrl+Alt+Left/Right (for touchpad swipes) steps through that monitor's windows.
+//
+// Every feature switches itself off while only one monitor is connected, so a single
+// screen behaves exactly like stock Windows.
+//
 // Builds with the C# compiler that ships with Windows (.NET Framework 4.x, C# 5). See build.cmd.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Automation;
 using System.Windows.Forms;
@@ -13,23 +23,20 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 namespace ActiveScreen
 {
     internal static class Program
     {
         [STAThread]
-        private static void Main(string[] args)
+        private static void Main()
         {
             bool created;
             using (var mutex = new Mutex(true, "ActiveScreen.SingleInstance", out created))
             {
                 if (!created) return;
-
-                // Per-monitor DPI awareness so every coordinate we read is a real pixel.
                 try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
-
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var app = new TrayApp())
@@ -40,75 +47,126 @@ namespace ActiveScreen
         }
     }
 
+    internal static class Settings
+    {
+        private const string Key = @"Software\ActiveScreen";
+
+        public static bool Get(string name, bool fallback)
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(Key))
+            {
+                object v = k == null ? null : k.GetValue(name);
+                return v is int ? (int)v != 0 : fallback;
+            }
+        }
+
+        public static void Set(string name, bool value)
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(Key))
+            {
+                k.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ tray app
+
     internal sealed class TrayApp : IDisposable
     {
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string AppName = "ActiveScreen";
 
         private readonly NotifyIcon _icon;
-        private readonly KeyboardHook _hook;
+        private readonly InputHook _hook;
         private readonly StartLauncher _launcher;
-        private readonly ToolStripMenuItem _enabledItem;
-        private readonly ToolStripMenuItem _autostartItem;
+        private readonly Switcher _switcher;
+        private readonly Control _ui;
 
         public TrayApp()
         {
+            _ui = new Control();
+            _ui.CreateControl();
+            IntPtr force = _ui.Handle; // make sure BeginInvoke has a window on this thread
+
             _launcher = new StartLauncher();
-            _hook = new KeyboardHook();
-            _hook.WinTapped += OnWinTapped;
-            _hook.ShouldIntercept = ShouldIntercept;
+            _switcher = new Switcher();
 
-            _enabledItem = new ToolStripMenuItem("Open Start on the screen under the cursor", null, delegate
-            {
-                _hook.Enabled = !_hook.Enabled;
-                _enabledItem.Checked = _hook.Enabled;
-            });
-            _enabledItem.Checked = true;
-
-            _autostartItem = new ToolStripMenuItem("Start with Windows", null, delegate
-            {
-                SetAutostart(!IsAutostart());
-                _autostartItem.Checked = IsAutostart();
-            });
-            _autostartItem.Checked = IsAutostart();
+            _hook = new InputHook();
+            _hook.StartEnabled = Settings.Get("StartFollowsCursor", true);
+            _hook.AltTabEnabled = Settings.Get("PerScreenAltTab", true);
+            _hook.GestureEnabled = Settings.Get("SwipeShortcuts", true);
+            _hook.ShouldOpenStartHere = ShouldOpenStartHere;
+            _hook.WinTapped += delegate { _launcher.OpenStartOn(CursorMonitor()); };
+            _hook.SwitchBegin += delegate(bool reverse) { _ui.BeginInvoke((Action)delegate { _switcher.Begin(reverse); }); };
+            _hook.SwitchStep += delegate(int d) { _ui.BeginInvoke((Action)delegate { _switcher.Step(d); }); };
+            _hook.SwitchCommit += delegate { _ui.BeginInvoke((Action)delegate { _switcher.Commit(); }); };
+            _hook.SwitchCancel += delegate { _ui.BeginInvoke((Action)delegate { _switcher.Cancel(); }); };
+            _hook.Gesture += delegate(int d) { _ui.BeginInvoke((Action)delegate { _switcher.GestureStep(d); }); };
+            _switcher.EndedOutsideHook += delegate { _hook.ResetSwitching(); };
 
             var menu = new ContextMenuStrip();
-            menu.Items.Add(_enabledItem);
-            menu.Items.Add(_autostartItem);
+            menu.Items.Add(Toggle("Win key opens Start on this screen", "StartFollowsCursor", _hook.StartEnabled,
+                delegate(bool on) { _hook.StartEnabled = on; }));
+            menu.Items.Add(Toggle("Alt+Tab shows only this screen's windows", "PerScreenAltTab", _hook.AltTabEnabled,
+                delegate(bool on) { _hook.AltTabEnabled = on; }));
+            menu.Items.Add(Toggle("Win+Ctrl+Alt+Left/Right switches on this screen (touchpad swipes)", "SwipeShortcuts", _hook.GestureEnabled,
+                delegate(bool on) { _hook.GestureEnabled = on; }));
             menu.Items.Add(new ToolStripSeparator());
+            var autostart = new ToolStripMenuItem("Start with Windows");
+            autostart.Checked = IsAutostart();
+            autostart.Click += delegate { SetAutostart(!IsAutostart()); autostart.Checked = IsAutostart(); };
+            menu.Items.Add(autostart);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Touchpad settings...", null, delegate { OpenUri("ms-settings:devices-touchpad"); }));
             menu.Items.Add(new ToolStripMenuItem("Taskbar settings...", null, delegate { OpenUri("ms-settings:taskbar"); }));
             menu.Items.Add(new ToolStripMenuItem("Display settings...", null, delegate { OpenUri("ms-settings:display"); }));
             menu.Items.Add(new ToolStripMenuItem("Project page", null, delegate { OpenUri("https://github.com/suryanshranjan/active-screen"); }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, delegate { Application.Exit(); }));
 
-            _icon = new NotifyIcon
-            {
-                Icon = MakeIcon(),
-                Text = "ActiveScreen - Start follows your cursor",
-                ContextMenuStrip = menu,
-                Visible = true
-            };
+            _icon = new NotifyIcon();
+            _icon.Icon = MakeIcon();
+            _icon.Text = "ActiveScreen";
+            _icon.ContextMenuStrip = menu;
+            _icon.Visible = true;
 
-            _hook.Install();
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            _hook.Start();
         }
 
-        // Called inside the hook: decide quickly whether this Win tap should be redirected.
-        private bool ShouldIntercept()
+        private static ToolStripMenuItem Toggle(string text, string setting, bool initial, Action<bool> apply)
         {
-            Native.POINT pt;
-            if (!Native.GetCursorPos(out pt)) return false;
-            IntPtr monitor = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
-            IntPtr primary = Native.MonitorFromPoint(new Native.POINT(), Native.MONITOR_DEFAULTTOPRIMARY);
-            if (monitor == primary) return false; // Windows already does the right thing here.
-            return StartLauncher.FindSecondaryTaskbar(monitor) != IntPtr.Zero;
+            var item = new ToolStripMenuItem(text);
+            item.Checked = initial;
+            item.Click += delegate
+            {
+                item.Checked = !item.Checked;
+                Settings.Set(setting, item.Checked);
+                apply(item.Checked);
+            };
+            return item;
         }
 
-        private void OnWinTapped()
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
+                _hook.Reinstall();
+        }
+
+        internal static IntPtr CursorMonitor()
         {
             Native.POINT pt;
             Native.GetCursorPos(out pt);
-            _launcher.OpenStartOn(Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST));
+            return Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
+        }
+
+        // Runs inside the keyboard hook, so it must be quick.
+        private static bool ShouldOpenStartHere()
+        {
+            IntPtr monitor = CursorMonitor();
+            IntPtr primary = Native.MonitorFromPoint(new Native.POINT(), Native.MONITOR_DEFAULTTOPRIMARY);
+            if (monitor == primary) return false; // Windows already opens Start there
+            return StartLauncher.FindSecondaryTaskbar(monitor) != IntPtr.Zero;
         }
 
         private static bool IsAutostart()
@@ -133,7 +191,6 @@ namespace ActiveScreen
             try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { }
         }
 
-        // Two monitor outlines, drawn at runtime so the project needs no binary assets.
         private static Icon MakeIcon()
         {
             using (var bmp = new Bitmap(32, 32))
@@ -156,106 +213,758 @@ namespace ActiveScreen
 
         public void Dispose()
         {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             _hook.Dispose();
             _launcher.Dispose();
+            _switcher.Dispose();
             _icon.Visible = false;
             _icon.Dispose();
+            _ui.Dispose();
         }
     }
 
-    // Low-level keyboard hook that recognises a lone tap of the Windows key.
-    internal sealed class KeyboardHook : IDisposable
+    // ------------------------------------------------------------------ keyboard hook
+
+    // Low-level keyboard hook on its own thread, so nothing the UI does can delay typing.
+    // The callback only reads and updates state and posts events; it never does slow work.
+    internal sealed class InputHook : IDisposable
     {
-        private static readonly IntPtr Marker = new IntPtr(0x41435453); // tags our own injected input
-        private const int VK_LWIN = 0x5B, VK_RWIN = 0x5C;
-        private const ushort VK_MASK = 0xE8; // unassigned key: tells the shell "Win was used in a combo"
+        internal static readonly IntPtr Marker = new IntPtr(0x41435453); // tags our own injected input
+        private const int VK_TAB = 0x09, VK_RETURN = 0x0D, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12;
+        private const int VK_ESCAPE = 0x1B, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28;
+        private const int VK_LWIN = 0x5B, VK_RWIN = 0x5C, VK_LSHIFT = 0xA0, VK_RSHIFT = 0xA1;
+        private const int VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3, VK_LMENU = 0xA4, VK_RMENU = 0xA5;
+        private const ushort VK_MASK = 0xE8; // unassigned: makes the shell treat Win/Alt as "used in a combo"
+        private const uint LLKHF_ALTDOWN = 0x20;
+        private const int WM_APP_REINSTALL = 0x8001;
+
+        public volatile bool StartEnabled = true;
+        public volatile bool AltTabEnabled = true;
+        public volatile bool GestureEnabled = true;
+        public Func<bool> ShouldOpenStartHere;
+        public event Action WinTapped;
+        public event Action<bool> SwitchBegin;
+        public event Action<int> SwitchStep;
+        public event Action SwitchCommit;
+        public event Action SwitchCancel;
+        public event Action<int> Gesture;
 
         private readonly Native.LowLevelKeyboardProc _proc;
+        private readonly HashSet<uint> _swallowed = new HashSet<uint>();
+        private readonly Dictionary<uint, bool> _elevatedCache = new Dictionary<uint, bool>();
+        private Thread _thread;
+        private uint _threadId;
         private IntPtr _handle;
-        private bool _winDown;
-        private bool _comboUsed;
+        private bool _winHeld, _winCombo, _maskWinUp, _maskAltUp;
+        private volatile bool _switching;
+        private int _cacheClearedAt;
 
-        public event Action WinTapped;
-        public Func<bool> ShouldIntercept;
-        public bool Enabled = true;
+        public InputHook() { _proc = HookProc; }
 
-        public KeyboardHook() { _proc = HookProc; }
-
-        public void Install()
+        public void Start()
         {
+            var ready = new ManualResetEvent(false);
+            _thread = new Thread(delegate()
+            {
+                _threadId = Native.GetCurrentThreadId();
+                Install();
+                Native.MSG peek;
+                Native.PeekMessage(out peek, IntPtr.Zero, 0, 0, 0); // create the message queue
+                Native.SetTimer(IntPtr.Zero, IntPtr.Zero, 10 * 60 * 1000, IntPtr.Zero);
+                ready.Set();
+                Native.MSG msg;
+                while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+                {
+                    // Windows silently drops a hook that ever times out; re-arm it now and then.
+                    if (msg.message == Native.WM_TIMER || msg.message == WM_APP_REINSTALL) { Install(); continue; }
+                    Native.TranslateMessage(ref msg);
+                    Native.DispatchMessage(ref msg);
+                }
+                if (_handle != IntPtr.Zero) Native.UnhookWindowsHookEx(_handle);
+            });
+            _thread.IsBackground = true;
+            _thread.Name = "InputHook";
+            _thread.Priority = ThreadPriority.AboveNormal;
+            _thread.Start();
+            ready.WaitOne();
+        }
+
+        public void Reinstall()
+        {
+            if (_threadId != 0) Native.PostThreadMessage(_threadId, WM_APP_REINSTALL, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        // The switcher ended on its own (mouse click, or Alt released while we weren't told).
+        public void ResetSwitching() { _switching = false; }
+
+        private void Install()
+        {
+            IntPtr old = _handle;
             _handle = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, Native.GetModuleHandle(null), 0);
-            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Could not install keyboard hook.");
+            if (old != IntPtr.Zero) Native.UnhookWindowsHookEx(old);
         }
 
         private IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam)
         {
-            if (code >= 0)
-            {
-                var k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                if (k.dwExtraInfo != Marker)
-                {
-                    int msg = wParam.ToInt32();
-                    bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
-                    bool up = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
-                    bool isWin = k.vkCode == VK_LWIN || k.vkCode == VK_RWIN;
+            if (code < 0) return Native.CallNextHookEx(_handle, code, wParam, lParam);
+            var k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+            if (k.dwExtraInfo == Marker) return Native.CallNextHookEx(_handle, code, wParam, lParam);
 
-                    if (isWin && down)
-                    {
-                        if (!_winDown) { _winDown = true; _comboUsed = false; }
-                    }
-                    else if (!isWin && down && _winDown)
-                    {
-                        _comboUsed = true; // Win+E, Win+Shift+Arrow, etc. are left alone
-                    }
-                    else if (isWin && up && _winDown)
-                    {
-                        _winDown = false;
-                        if (Enabled && !_comboUsed && SafeShouldIntercept())
-                        {
-                            // Swallow this Win-up, then replay it after a mask key so Windows
-                            // sees a "combo" and does not open Start on the primary screen.
-                            SendMaskedWinUp((ushort)k.vkCode);
-                            var handler = WinTapped;
-                            if (handler != null) handler();
-                            return new IntPtr(1);
-                        }
-                    }
-                }
-            }
-            return Native.CallNextHookEx(_handle, code, wParam, lParam);
+            int msg = wParam.ToInt32();
+            bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
+            bool handled;
+            try { handled = down ? OnDown(k) : OnUp(k); }
+            catch { handled = false; }
+            return handled ? new IntPtr(1) : Native.CallNextHookEx(_handle, code, wParam, lParam);
         }
 
-        private bool SafeShouldIntercept()
+        private bool OnDown(Native.KBDLLHOOKSTRUCT k)
         {
-            try { return ShouldIntercept != null && ShouldIntercept(); } catch { return false; }
+            uint vk = k.vkCode;
+            if (vk == VK_LWIN || vk == VK_RWIN)
+            {
+                if (!_winHeld) { _winHeld = true; _winCombo = false; _maskWinUp = false; }
+                return false;
+            }
+            if (IsModifier(vk)) return false;
+            if (_winHeld) _winCombo = true;
+
+            // The Alt flag is not set when Ctrl is also held, so check the key state too.
+            bool alt = (k.flags & LLKHF_ALTDOWN) != 0 || KeyDown(VK_MENU);
+            bool ctrl = KeyDown(VK_CONTROL);
+            bool shift = KeyDown(VK_SHIFT);
+
+            // Touchpad swipe shortcut: Win+Ctrl+Alt+Left/Right. Ours alone, so it also works on one screen.
+            if ((vk == VK_LEFT || vk == VK_RIGHT) && _winHeld && ctrl && alt && GestureEnabled && !ForegroundElevated())
+            {
+                _maskWinUp = true; _maskAltUp = true;
+                Fire(Gesture, vk == VK_RIGHT ? 1 : -1);
+                return Swallow(vk);
+            }
+
+            if (_switching)
+            {
+                if (vk == VK_TAB) { Fire(SwitchStep, shift ? -1 : 1); return Swallow(vk); }
+                if (vk == VK_ESCAPE) { _switching = false; FireAction(SwitchCancel); return Swallow(vk); }
+                if (vk == VK_RETURN) { _switching = false; FireAction(SwitchCommit); return Swallow(vk); }
+                if (vk == VK_LEFT || vk == VK_UP) { Fire(SwitchStep, -1); return Swallow(vk); }
+                if (vk == VK_RIGHT || vk == VK_DOWN) { Fire(SwitchStep, 1); return Swallow(vk); }
+                return Swallow(vk); // like Windows' Alt+Tab, other keys do nothing while it is open
+            }
+
+            if (vk == VK_TAB && alt && !ctrl && !_winHeld && AltTabEnabled && MultiMonitor() && !ForegroundElevated())
+            {
+                _switching = true;
+                _maskAltUp = true;
+                Fire(SwitchBegin, shift);
+                return Swallow(vk);
+            }
+            return false;
         }
 
-        private static void SendMaskedWinUp(ushort winVk)
+        private bool OnUp(Native.KBDLLHOOKSTRUCT k)
+        {
+            uint vk = k.vkCode;
+            if (_swallowed.Remove(vk)) return true; // its key-down never reached anyone
+
+            if (vk == VK_LWIN || vk == VK_RWIN)
+            {
+                if (!_winHeld) return false;
+                _winHeld = false;
+                if (_maskWinUp) { _maskWinUp = false; SendMaskedUp(vk); return true; }
+                if (!_winCombo && StartEnabled && MultiMonitor() && !ForegroundElevated() && SafeShouldOpenStartHere())
+                {
+                    SendMaskedUp(vk); // stop Start opening on the primary screen
+                    FireAction(WinTapped);
+                    return true;
+                }
+                return false;
+            }
+
+            if (vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU)
+            {
+                if (KeyDown(VK_LMENU) && KeyDown(VK_RMENU)) return false; // other Alt still held
+                bool wasSwitching = _switching;
+                _switching = false;
+                bool masked = _maskAltUp;
+                _maskAltUp = false;
+                if (masked) SendMaskedUp(vk); // no stray menu-bar activation; release Alt before switching
+                if (wasSwitching) FireAction(SwitchCommit);
+                if (masked) return true;
+            }
+            return false;
+        }
+
+        private bool Swallow(uint vk) { _swallowed.Add(vk); return true; }
+
+        private static bool IsModifier(uint vk)
+        {
+            return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LSHIFT || vk == VK_RSHIFT
+                || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU;
+        }
+
+        private static bool KeyDown(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+        private static bool MultiMonitor() { return Native.GetSystemMetrics(Native.SM_CMONITORS) > 1; }
+
+        private bool SafeShouldOpenStartHere()
+        {
+            try { return ShouldOpenStartHere != null && ShouldOpenStartHere(); } catch { return false; }
+        }
+
+        // Windows blocks injected input into apps running as administrator, so a masked key-up
+        // could never arrive there and the key would look stuck. Step aside for those apps.
+        private bool ForegroundElevated()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(fg, out pid);
+            if (pid == 0) return false;
+            if (Environment.TickCount - _cacheClearedAt > 60000) { _elevatedCache.Clear(); _cacheClearedAt = Environment.TickCount; }
+            bool elevated;
+            if (_elevatedCache.TryGetValue(pid, out elevated)) return elevated;
+            elevated = Native.IsProcessElevated(pid);
+            _elevatedCache[pid] = elevated;
+            return elevated;
+        }
+
+        private static void SendMaskedUp(uint vk)
         {
             var inputs = new Native.INPUT[3];
-            inputs[0] = Key(VK_MASK, 0);
-            inputs[1] = Key(VK_MASK, Native.KEYEVENTF_KEYUP);
-            inputs[2] = Key(winVk, Native.KEYEVENTF_KEYUP);
+            inputs[0] = Native.Key(VK_MASK, 0, Marker);
+            inputs[1] = Native.Key(VK_MASK, Native.KEYEVENTF_KEYUP, Marker);
+            inputs[2] = Native.Key((ushort)vk, Native.KEYEVENTF_KEYUP, Marker);
             Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
         }
 
-        private static Native.INPUT Key(ushort vk, uint flags)
+        private static void Fire<T>(Action<T> handler, T arg) { if (handler != null) handler(arg); }
+        private static void FireAction(Action handler) { if (handler != null) handler(); }
+
+        public void Dispose()
         {
-            var i = new Native.INPUT { type = Native.INPUT_KEYBOARD };
-            i.u.ki.wVk = vk;
-            i.u.ki.dwFlags = flags;
-            i.u.ki.dwExtraInfo = Marker;
-            return i;
+            if (_threadId != 0) Native.PostThreadMessage(_threadId, Native.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    // ------------------------------------------------------------------ per-screen switcher
+
+    internal sealed class WindowItem
+    {
+        public IntPtr Handle;
+        public string Title;
+        public Bitmap Icon;
+    }
+
+    internal sealed class Switcher : IDisposable
+    {
+        private readonly SwitcherForm _form = new SwitcherForm();
+        private readonly WindowTracker _tracker = new WindowTracker();
+        private readonly IconCache _icons = new IconCache();
+        private readonly System.Windows.Forms.Timer _showTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer _altWatch = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer _gestureHide = new System.Windows.Forms.Timer();
+
+        private List<WindowItem> _items;
+        private IntPtr _monitor;
+        private int _selected;
+        private bool _active;
+        private bool _gestureMode;
+        private int _gestureLast;
+
+        public event Action EndedOutsideHook;
+
+        public Switcher()
+        {
+            _showTimer.Interval = 110; // a quick Alt+Tab switches without flashing the panel
+            _showTimer.Tick += delegate { _showTimer.Stop(); if (_active) Show(); };
+            _altWatch.Interval = 60;
+            _altWatch.Tick += delegate
+            {
+                // Safety net: if Alt is up but we never heard about it, finish anyway.
+                if (_active && (Native.GetAsyncKeyState(0x12) & 0x8000) == 0) { Commit(); Ended(); }
+            };
+            _gestureHide.Interval = 900;
+            _gestureHide.Tick += delegate { _gestureHide.Stop(); _form.Hide(); };
+            _form.ItemClicked += delegate(int i)
+            {
+                if (!_active && !_gestureMode) return;
+                _selected = i;
+                if (_active) { Commit(); Ended(); }
+                else { SwitchTo(_items[i].Handle); _form.Hide(); }
+            };
+        }
+
+        public void Begin(bool reverse)
+        {
+            _gestureMode = false;
+            _gestureHide.Stop();
+            _monitor = TrayApp.CursorMonitor();
+            _items = BuildList(_monitor);
+            IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
+            bool fgFirst = _items.Count > 0 && _items[0].Handle == fg;
+            if (_items.Count == 0) _selected = -1;
+            else if (reverse) _selected = _items.Count - 1;
+            else _selected = fgFirst && _items.Count > 1 ? 1 : 0;
+            _active = true;
+            _showTimer.Stop(); _showTimer.Start();
+            _altWatch.Start();
+        }
+
+        public void Step(int d)
+        {
+            if (!_active || _items == null || _items.Count == 0) return;
+            _selected = ((_selected + d) % _items.Count + _items.Count) % _items.Count;
+            if (_form.Visible) _form.SetSelected(_selected);
+        }
+
+        public void Commit()
+        {
+            if (!_active) return;
+            Stop();
+            if (_selected >= 0 && _selected < _items.Count) SwitchTo(_items[_selected].Handle);
+        }
+
+        private void SwitchTo(IntPtr h)
+        {
+            Activate(h);
+            _tracker.Touch(h);
+        }
+
+        public void Cancel()
+        {
+            if (!_active) return;
+            Stop();
+        }
+
+        // One step per swipe; the window switches immediately, the panel shows where you are.
+        public void GestureStep(int d)
+        {
+            if (_active) return;
+            bool fresh = !_gestureMode || Environment.TickCount - _gestureLast > 1500;
+            _gestureLast = Environment.TickCount;
+            if (fresh)
+            {
+                _gestureMode = true;
+                _monitor = TrayApp.CursorMonitor();
+                _items = BuildList(_monitor);
+                IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
+                _selected = _items.Count > 0 && _items[0].Handle == fg ? 0 : -1;
+            }
+            if (_items.Count == 0) { _form.ShowOn(_monitor, _items, -1); RestartGestureHide(); return; }
+            if (_selected < 0) _selected = d > 0 ? 0 : _items.Count - 1;
+            else _selected = ((_selected + d) % _items.Count + _items.Count) % _items.Count;
+            SwitchTo(_items[_selected].Handle);
+            _form.ShowOn(_monitor, _items, _selected);
+            RestartGestureHide();
+        }
+
+        private void RestartGestureHide() { _gestureHide.Stop(); _gestureHide.Start(); }
+
+        private void Show() { _form.ShowOn(_monitor, _items, _selected); }
+
+        private void Stop()
+        {
+            _active = false;
+            _showTimer.Stop();
+            _altWatch.Stop();
+            _form.Hide();
+        }
+
+        private void Ended() { if (EndedOutsideHook != null) EndedOutsideHook(); }
+
+        private List<WindowItem> BuildList(IntPtr monitor)
+        {
+            var result = new List<WindowItem>();
+            foreach (IntPtr h in _tracker.OrderedWindows())
+            {
+                if (Native.MonitorFromWindow(h, Native.MONITOR_DEFAULTTONEAREST) != monitor) continue;
+                var item = new WindowItem();
+                item.Handle = h;
+                item.Title = Native.GetTitle(h);
+                item.Icon = _icons.Get(h);
+                result.Add(item);
+            }
+            return result;
+        }
+
+        internal static void Activate(IntPtr h)
+        {
+            if (!Native.IsWindow(h)) return;
+            // An input event from this process lets Windows hand it the right to switch windows.
+            var inputs = new Native.INPUT[2];
+            inputs[0] = Native.Key(0xE8, 0, InputHook.Marker);
+            inputs[1] = Native.Key(0xE8, Native.KEYEVENTF_KEYUP, InputHook.Marker);
+            Native.SendInput(2, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+
+            if (Native.IsIconic(h)) Native.ShowWindow(h, Native.SW_RESTORE);
+            Native.SetForegroundWindow(h);
+            if (Native.GetForegroundWindow() == h) return;
+
+            uint dummy;
+            uint fgThread = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out dummy);
+            uint me = Native.GetCurrentThreadId();
+            bool attached = fgThread != 0 && fgThread != me && Native.AttachThreadInput(me, fgThread, true);
+            Native.BringWindowToTop(h);
+            Native.SetForegroundWindow(h);
+            if (attached) Native.AttachThreadInput(me, fgThread, false);
         }
 
         public void Dispose()
         {
-            if (_handle != IntPtr.Zero) { Native.UnhookWindowsHookEx(_handle); _handle = IntPtr.Zero; }
+            _tracker.Dispose();
+            _form.Dispose();
         }
     }
 
-    // Opens Start on a given monitor by clicking that monitor's own taskbar Start button.
-    // Runs on a dedicated MTA thread: UI Automation must not run inside the keyboard hook.
+    // Keeps a most-recently-used order of top-level windows, like Windows' own Alt+Tab.
+    internal sealed class WindowTracker : IDisposable
+    {
+        private readonly Dictionary<IntPtr, long> _lastActive = new Dictionary<IntPtr, long>();
+        private readonly Native.WinEventProc _proc;
+        private readonly IntPtr _hook;
+        private long _counter;
+
+        public WindowTracker()
+        {
+            // Seed with the current z-order so the order is right from the first Alt+Tab.
+            var z = EnumCandidates();
+            for (int i = z.Count - 1; i >= 0; i--) _lastActive[z[i]] = ++_counter;
+            _proc = OnForeground;
+            _hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+                _proc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
+        }
+
+        public void Touch(IntPtr h)
+        {
+            if (h != IntPtr.Zero) _lastActive[h] = ++_counter;
+        }
+
+        private void OnForeground(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
+        {
+            if (h == IntPtr.Zero) return;
+            IntPtr root = Native.GetAncestor(h, Native.GA_ROOT);
+            _lastActive[root == IntPtr.Zero ? h : root] = ++_counter;
+            if (_lastActive.Count > 2000) Prune();
+        }
+
+        private void Prune()
+        {
+            var dead = new List<IntPtr>();
+            foreach (var kv in _lastActive) if (!Native.IsWindow(kv.Key)) dead.Add(kv.Key);
+            foreach (var h in dead) _lastActive.Remove(h);
+        }
+
+        public List<IntPtr> OrderedWindows()
+        {
+            List<IntPtr> z = EnumCandidates();
+            var zIndex = new Dictionary<IntPtr, int>();
+            for (int i = 0; i < z.Count; i++) zIndex[z[i]] = i;
+            // The window in front is always first, whatever our history says.
+            IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
+            if (zIndex.ContainsKey(fg)) Touch(fg);
+            z.Sort(delegate(IntPtr a, IntPtr b)
+            {
+                long ta, tb;
+                bool ka = _lastActive.TryGetValue(a, out ta), kb = _lastActive.TryGetValue(b, out tb);
+                if (ka && kb) return tb.CompareTo(ta);
+                if (ka != kb) return ka ? -1 : 1;
+                return zIndex[a].CompareTo(zIndex[b]);
+            });
+            return z;
+        }
+
+        // Windows that Alt+Tab would show: visible, not cloaked, titled, unowned app windows.
+        internal static List<IntPtr> EnumCandidates()
+        {
+            var list = new List<IntPtr>();
+            uint myPid = (uint)Process.GetCurrentProcess().Id;
+            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (!Native.IsWindowVisible(h)) return true;
+                int ex = Native.GetWindowLong(h, Native.GWL_EXSTYLE);
+                bool appWindow = (ex & Native.WS_EX_APPWINDOW) != 0;
+                if (!appWindow && (ex & (Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE)) != 0) return true;
+                if (!appWindow && Native.GetWindow(h, Native.GW_OWNER) != IntPtr.Zero) return true;
+                int cloaked;
+                if (Native.DwmGetWindowAttribute(h, Native.DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) return true;
+                if (Native.GetWindowTextLength(h) == 0) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(h, out pid);
+                if (pid == myPid) return true;
+                string cls = Native.GetClass(h);
+                if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return true;
+                if (!Native.IsIconic(h))
+                {
+                    Native.RECT r;
+                    Native.GetWindowRect(h, out r);
+                    if (r.Right - r.Left <= 1 || r.Bottom - r.Top <= 1) return true;
+                }
+                list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        public void Dispose() { if (_hook != IntPtr.Zero) Native.UnhookWinEvent(_hook); }
+    }
+
+    // Large, sharp app icons from the executable, falling back to the window's own icon.
+    internal sealed class IconCache
+    {
+        private readonly Dictionary<string, Bitmap> _byPath = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        private static Bitmap _generic;
+
+        public Bitmap Get(IntPtr h)
+        {
+            string path = ExePathFor(h);
+            if (path != null)
+            {
+                Bitmap b;
+                if (_byPath.TryGetValue(path, out b)) return b;
+                b = FromShell(path) ?? FromWindow(h);
+                if (b != null) { _byPath[path] = b; return b; }
+            }
+            return FromWindow(h) ?? Generic();
+        }
+
+        private static string ExePathFor(IntPtr h)
+        {
+            // Store apps live in ApplicationFrameHost; the real app owns the inner CoreWindow.
+            if (Native.GetClass(h) == "ApplicationFrameWindow")
+            {
+                IntPtr inner = Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+                if (inner != IntPtr.Zero) h = inner;
+            }
+            uint pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            return Native.ProcessPath(pid);
+        }
+
+        private static Bitmap FromShell(string path)
+        {
+            var info = new Native.SHFILEINFO();
+            if (Native.SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), Native.SHGFI_SYSICONINDEX) == IntPtr.Zero)
+                return null;
+            Bitmap jumbo = FromImageList(Native.SHIL_JUMBO, info.iIcon);
+            // Apps without a 256px icon come back as a small icon in a corner; use the 48px list then.
+            if (jumbo != null && !OnlyTopLeftUsed(jumbo)) return Shrink(jumbo, 128);
+            if (jumbo != null) jumbo.Dispose();
+            return FromImageList(Native.SHIL_EXTRALARGE, info.iIcon);
+        }
+
+        private static Bitmap FromImageList(int list, int index)
+        {
+            try
+            {
+                Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                Native.IImageList il;
+                if (Native.SHGetImageList(list, ref iid, out il) != 0 || il == null) return null;
+                IntPtr hicon = IntPtr.Zero;
+                il.GetIcon(index, 1, ref hicon);
+                if (hicon == IntPtr.Zero) return null;
+                Bitmap b = BitmapFromIcon(hicon);
+                Native.DestroyIcon(hicon);
+                return b;
+            }
+            catch { return null; }
+        }
+
+        private static Bitmap FromWindow(IntPtr h)
+        {
+            IntPtr hicon;
+            Native.SendMessageTimeout(h, Native.WM_GETICON, new IntPtr(1), IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 40, out hicon);
+            if (hicon == IntPtr.Zero) Native.SendMessageTimeout(h, Native.WM_GETICON, new IntPtr(2), IntPtr.Zero, Native.SMTO_ABORTIFHUNG, 40, out hicon);
+            if (hicon == IntPtr.Zero) hicon = Native.GetClassLongPtr(h, Native.GCLP_HICON);
+            if (hicon == IntPtr.Zero) return null;
+            try { return BitmapFromIcon(hicon); } catch { return null; }
+        }
+
+        private static Bitmap BitmapFromIcon(IntPtr hicon)
+        {
+            using (Icon i = Icon.FromHandle(hicon)) return i.ToBitmap();
+        }
+
+        private static bool OnlyTopLeftUsed(Bitmap b)
+        {
+            if (b.Width < 96) return false;
+            for (int y = 0; y < b.Height; y += 4)
+                for (int x = 0; x < b.Width; x += 4)
+                    if ((x >= 56 || y >= 56) && b.GetPixel(x, y).A > 16) return false;
+            return true;
+        }
+
+        private static Bitmap Shrink(Bitmap src, int size)
+        {
+            var dst = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(src, 0, 0, size, size);
+            }
+            src.Dispose();
+            return dst;
+        }
+
+        private static Bitmap Generic()
+        {
+            if (_generic == null) _generic = SystemIcons.Application.ToBitmap();
+            return _generic;
+        }
+    }
+
+    // The panel: a row of app icons with the selected window's title, centered on the screen.
+    internal sealed class SwitcherForm : Form
+    {
+        private List<WindowItem> _items = new List<WindowItem>();
+        private readonly List<Rectangle> _cells = new List<Rectangle>();
+        private int _selected = -1, _hover = -1;
+        private float _scale = 1f;
+        private Font _font;
+
+        public event Action<int> ItemClicked;
+
+        public SwitcherForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            BackColor = Color.FromArgb(32, 32, 32);
+            DoubleBuffered = true;
+            AutoScaleMode = AutoScaleMode.None;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x02E0) { m.Result = IntPtr.Zero; return; } // WM_DPICHANGED: we size ourselves
+            if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // WM_MOUSEACTIVATE: MA_NOACTIVATE
+            base.WndProc(ref m);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int round = 2; // DWMWCP_ROUND
+            Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
+            int dark = 1;
+            Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+        }
+
+        public void ShowOn(IntPtr monitor, List<WindowItem> items, int selected)
+        {
+            _items = items;
+            _selected = selected;
+            _hover = -1;
+            uint dpiX, dpiY;
+            _scale = Native.GetDpiForMonitor(monitor, 0, out dpiX, out dpiY) == 0 ? dpiX / 96f : 1f;
+            if (_font != null) _font.Dispose();
+            _font = new Font("Segoe UI", 15f * _scale, GraphicsUnit.Pixel);
+
+            var mi = new Native.MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+            Native.GetMonitorInfo(monitor, ref mi);
+            Rectangle work = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+
+            int cell = S(96), pad = S(18), titleH = S(40);
+            int perRow = Math.Max(1, Math.Min(Math.Max(items.Count, 1), (int)(work.Width * 0.85 - 2 * pad) / cell));
+            int rows = Math.Max(1, (items.Count + perRow - 1) / perRow);
+            int w = Math.Max(perRow * cell + 2 * pad, S(320));
+            int h = rows * cell + 2 * pad + titleH;
+
+            _cells.Clear();
+            for (int i = 0; i < items.Count; i++)
+            {
+                int row = i / perRow, col = i % perRow;
+                int inRow = Math.Min(perRow, items.Count - row * perRow);
+                int left = (w - inRow * cell) / 2;
+                _cells.Add(new Rectangle(left + col * cell, pad + row * cell, cell, cell));
+            }
+
+            Rectangle b = new Rectangle(work.Left + (work.Width - w) / 2, work.Top + (work.Height - h) / 2, w, h);
+            if (!Visible) { Bounds = b; Show(); }
+            Native.SetWindowPos(Handle, new IntPtr(-1), b.X, b.Y, b.Width, b.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            Invalidate();
+        }
+
+        public void SetSelected(int i) { _selected = i; Invalidate(); }
+
+        private int S(int v) { return (int)Math.Round(v * _scale); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            int icon = S(56);
+            for (int i = 0; i < _items.Count && i < _cells.Count; i++)
+            {
+                Rectangle c = _cells[i];
+                if (i == _selected || i == _hover)
+                {
+                    Rectangle hi = Rectangle.Inflate(c, -S(6), -S(6));
+                    using (var path = Rounded(hi, S(10)))
+                    using (var br = new SolidBrush(i == _selected ? Color.FromArgb(78, 78, 78) : Color.FromArgb(52, 52, 52)))
+                        g.FillPath(br, path);
+                }
+                if (_items[i].Icon != null)
+                    g.DrawImage(_items[i].Icon, c.X + (c.Width - icon) / 2, c.Y + (c.Height - icon) / 2, icon, icon);
+            }
+            string title = _items.Count == 0 ? "No windows on this screen"
+                : (_selected >= 0 && _selected < _items.Count ? _items[_selected].Title : "");
+            Rectangle tr = new Rectangle(S(16), ClientSize.Height - S(18) - S(34), ClientSize.Width - S(32), S(34));
+            if (_items.Count == 0) tr = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+            TextRenderer.DrawText(g, title, _font, tr, Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int h = HitTest(e.Location);
+            if (h != _hover) { _hover = h; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            int h = HitTest(e.Location);
+            if (h >= 0 && ItemClicked != null) ItemClicked(h);
+        }
+
+        private int HitTest(Point p)
+        {
+            for (int i = 0; i < _cells.Count; i++) if (_cells[i].Contains(p)) return i;
+            return -1;
+        }
+
+        private static GraphicsPath Rounded(Rectangle r, int radius)
+        {
+            var p = new GraphicsPath();
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    // ------------------------------------------------------------------ Start on a monitor
+
+    // Opens Start on a monitor by clicking that monitor's own taskbar Start button.
+    // Runs on its own MTA thread: UI Automation must not run inside the keyboard hook.
     internal sealed class StartLauncher : IDisposable
     {
         private readonly Thread _thread;
@@ -263,10 +972,14 @@ namespace ActiveScreen
         private volatile bool _stop;
         private IntPtr _pendingMonitor;
         private readonly object _lock = new object();
+        private static readonly PropertyCondition StartButton =
+            new PropertyCondition(AutomationElement.AutomationIdProperty, "StartButton");
 
         public StartLauncher()
         {
-            _thread = new Thread(Loop) { IsBackground = true, Name = "StartLauncher" };
+            _thread = new Thread(Loop);
+            _thread.IsBackground = true;
+            _thread.Name = "StartLauncher";
             _thread.SetApartmentState(ApartmentState.MTA);
             _thread.Start();
         }
@@ -310,69 +1023,62 @@ namespace ActiveScreen
             Native.GetCursorPos(out original);
 
             AutomationElement root = AutomationElement.FromHandle(tray);
-            var cond = new PropertyCondition(AutomationElement.AutomationIdProperty, "StartButton");
-            AutomationElement button = root.FindFirst(TreeScope.Descendants, cond);
+            AutomationElement button = root.FindFirst(TreeScope.Descendants, StartButton);
 
             if (button == null)
             {
-                // The taskbar is auto-hidden: nudge the cursor onto its screen edge to reveal it.
+                // Auto-hidden taskbar: touch its screen edge so it slides in, then click.
                 Native.POINT edge = RevealPoint(tray, monitor);
                 Native.SetCursorPos(edge.X, edge.Y);
                 var sw = Stopwatch.StartNew();
                 while (button == null && sw.ElapsedMilliseconds < 1500)
                 {
-                    Thread.Sleep(30);
-                    button = root.FindFirst(TreeScope.Descendants, cond);
+                    Thread.Sleep(10);
+                    button = root.FindFirst(TreeScope.Descendants, StartButton);
                 }
             }
 
             if (button == null)
             {
                 Native.SetCursorPos(original.X, original.Y);
-                SendPlainWinTap(); // fall back to the normal Start menu rather than doing nothing
+                SendPlainWinTap(); // better the normal Start menu than nothing
                 return;
             }
 
             System.Windows.Rect r = button.Current.BoundingRectangle;
             Native.SetCursorPos((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2));
-            Click();
-            Thread.Sleep(30);
+            var inputs = new Native.INPUT[2];
+            inputs[0].type = Native.INPUT_MOUSE;
+            inputs[0].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTDOWN;
+            inputs[0].u.mi.dwExtraInfo = InputHook.Marker;
+            inputs[1] = inputs[0];
+            inputs[1].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTUP;
+            Native.SendInput(2, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+            Thread.Sleep(15);
             Native.SetCursorPos(original.X, original.Y);
         }
 
-        // A point on the monitor edge the auto-hidden taskbar is docked to.
         private static Native.POINT RevealPoint(IntPtr tray, IntPtr monitor)
         {
-            var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+            var mi = new Native.MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
             Native.GetMonitorInfo(monitor, ref mi);
             Native.RECT m = mi.rcMonitor;
             Native.RECT t;
             Native.GetWindowRect(tray, out t);
             int cx = (m.Left + m.Right) / 2, cy = (m.Top + m.Bottom) / 2;
             int tcx = (t.Left + t.Right) / 2, tcy = (t.Top + t.Bottom) / 2;
-            if (t.Right - t.Left >= t.Bottom - t.Top)
-                return new Native.POINT { X = cx, Y = tcy < cy ? m.Top : m.Bottom - 1 };
-            return new Native.POINT { X = tcx < cx ? m.Left : m.Right - 1, Y = cy };
-        }
-
-        private static void Click()
-        {
-            var inputs = new Native.INPUT[2];
-            inputs[0].type = Native.INPUT_MOUSE;
-            inputs[0].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTDOWN;
-            inputs[1].type = Native.INPUT_MOUSE;
-            inputs[1].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTUP;
-            Native.SendInput(2, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+            var p = new Native.POINT();
+            if (t.Right - t.Left >= t.Bottom - t.Top) { p.X = cx; p.Y = tcy < cy ? m.Top : m.Bottom - 1; }
+            else { p.X = tcx < cx ? m.Left : m.Right - 1; p.Y = cy; }
+            return p;
         }
 
         private static void SendPlainWinTap()
         {
             var inputs = new Native.INPUT[2];
-            inputs[0].type = Native.INPUT_KEYBOARD;
-            inputs[0].u.ki.wVk = 0x5B;
-            inputs[0].u.ki.dwExtraInfo = new IntPtr(0x41435453);
-            inputs[1] = inputs[0];
-            inputs[1].u.ki.dwFlags = Native.KEYEVENTF_KEYUP;
+            inputs[0] = Native.Key(0x5B, 0, InputHook.Marker);
+            inputs[1] = Native.Key(0x5B, Native.KEYEVENTF_KEYUP, InputHook.Marker);
             Native.SendInput(2, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
         }
 
@@ -383,55 +1089,193 @@ namespace ActiveScreen
         }
     }
 
+    // ------------------------------------------------------------------ Win32
+
     internal static class Native
     {
         public const int WH_KEYBOARD_LL = 13;
         public const int WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
+        public const int WM_TIMER = 0x113, WM_QUIT = 0x12, WM_GETICON = 0x7F;
         public const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
         public const uint KEYEVENTF_KEYUP = 0x2;
         public const uint MOUSEEVENTF_LEFTDOWN = 0x2, MOUSEEVENTF_LEFTUP = 0x4;
         public const uint MONITOR_DEFAULTTOPRIMARY = 1, MONITOR_DEFAULTTONEAREST = 2;
+        public const int SM_CMONITORS = 80;
+        public const int GWL_EXSTYLE = -20, GCLP_HICON = -14;
+        public const int WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000, WS_EX_TOPMOST = 0x8;
+        public const uint GW_OWNER = 4, GA_ROOT = 2;
+        public const int DWMWA_CLOAKED = 14;
+        public const int SW_RESTORE = 9;
+        public const uint SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
+        public const uint EVENT_SYSTEM_FOREGROUND = 3, WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
+        public const uint SMTO_ABORTIFHUNG = 2;
+        public const uint SHGFI_SYSICONINDEX = 0x4000;
+        public const int SHIL_EXTRALARGE = 2, SHIL_JUMBO = 4;
 
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+        public delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+        public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
-
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X, Y; }
-
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT { public int Left, Top, Right, Bottom; }
-
         [StructLayout(LayoutKind.Sequential)]
         public struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
-
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSG { public IntPtr hwnd; public int message; public IntPtr wParam, lParam; public uint time; public POINT pt; }
         [StructLayout(LayoutKind.Sequential)]
         public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
-
         [StructLayout(LayoutKind.Sequential)]
         public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
-
         [StructLayout(LayoutKind.Explicit)]
         public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
-
         [StructLayout(LayoutKind.Sequential)]
         public struct INPUT { public uint type; public InputUnion u; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct SHFILEINFO
+        {
+            public IntPtr hIcon; public int iIcon; public uint dwAttributes;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+        }
+
+        [ComImport, Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IImageList
+        {
+            [PreserveSig] int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
+            [PreserveSig] int ReplaceIcon(int i, IntPtr hicon, ref int pi);
+            [PreserveSig] int SetOverlayImage(int iImage, int iOverlay);
+            [PreserveSig] int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
+            [PreserveSig] int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
+            [PreserveSig] int Draw(IntPtr pimldp);
+            [PreserveSig] int Remove(int i);
+            [PreserveSig] int GetIcon(int i, int flags, ref IntPtr picon);
+        }
+
+        public static INPUT Key(ushort vk, uint flags, IntPtr extra)
+        {
+            var i = new INPUT();
+            i.type = INPUT_KEYBOARD;
+            i.u.ki.wVk = vk;
+            i.u.ki.dwFlags = flags;
+            i.u.ki.dwExtraInfo = extra;
+            return i;
+        }
+
+        public static string GetTitle(IntPtr h)
+        {
+            var sb = new StringBuilder(512);
+            GetWindowText(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        public static string GetClass(IntPtr h)
+        {
+            var sb = new StringBuilder(256);
+            GetClassName(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        public static string ProcessPath(uint pid)
+        {
+            IntPtr p = OpenProcess(0x1000, false, pid);
+            if (p == IntPtr.Zero) return null;
+            try
+            {
+                var sb = new StringBuilder(1024);
+                int size = sb.Capacity;
+                return QueryFullProcessImageName(p, 0, sb, ref size) ? sb.ToString() : null;
+            }
+            finally { CloseHandle(p); }
+        }
+
+        // True when the process runs elevated (or we cannot tell, which means it is protected).
+        public static bool IsProcessElevated(uint pid)
+        {
+            IntPtr p = OpenProcess(0x1000, false, pid);
+            if (p == IntPtr.Zero) return true;
+            try
+            {
+                IntPtr token;
+                if (!OpenProcessToken(p, 0x8, out token)) return true;
+                try
+                {
+                    int elevation, len;
+                    if (!GetTokenInformation(token, 20, out elevation, 4, out len)) return true;
+                    return elevation != 0;
+                }
+                finally { CloseHandle(token); }
+            }
+            finally { CloseHandle(p); }
+        }
+
+        public static IntPtr GetClassLongPtr(IntPtr h, int index)
+        {
+            return IntPtr.Size == 8 ? GetClassLongPtr64(h, index) : new IntPtr(GetClassLong32(h, index));
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc fn, IntPtr hMod, uint threadId);
         [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hhk);
         [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll")] public static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] public static extern int GetMessage(out MSG msg, IntPtr h, uint min, uint max);
+        [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG msg, IntPtr h, uint min, uint max, uint remove);
+        [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG msg);
+        [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG msg);
+        [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint thread, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr fn);
         [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
         [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+        [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr m, int type, out uint x, out uint y);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
         [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc fn, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc fn, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr h);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr64(IntPtr h, int index);
+        [DllImport("user32.dll", EntryPoint = "GetClassLongW")] private static extern uint GetClassLong32(IntPtr h, int index);
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
+        [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool QueryFullProcessImageName(IntPtr p, int flags, StringBuilder sb, ref int size);
+        [DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+        [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int cls, out int info, int len, out int retLen);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO info, uint size, uint flags);
+        [DllImport("shell32.dll", EntryPoint = "#727")]
+        public static extern int SHGetImageList(int list, ref Guid iid, out IImageList ppv);
     }
 }

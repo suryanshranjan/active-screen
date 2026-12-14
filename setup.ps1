@@ -1,11 +1,12 @@
-<#
+﻿<#
 .SYNOPSIS
   Sets up Windows so each monitor behaves like its own screen, and installs ActiveScreen.
 
 .DESCRIPTION
   - Shows a taskbar on every monitor, and each taskbar only lists the windows on that monitor.
-  - Installs ActiveScreen.exe to %LOCALAPPDATA%\ActiveScreen and starts it with Windows,
-    so the Windows key opens Start on the monitor your cursor is on.
+  - Installs ActiveScreen.exe to %LOCALAPPDATA%\ActiveScreen and starts it with Windows:
+    Start, Alt+Tab and touchpad swipes then work on the monitor your cursor is on.
+    With a single monitor ActiveScreen stays out of the way.
   - Checks Microsoft PowerToys FancyZones and tells you which setting makes new windows
     open on the monitor your cursor is on.
 
@@ -91,5 +92,9 @@ if (Test-Path $fz) {
 }
 
 Write-Host ''
-Write-Host 'Last manual step: Settings > System > Display > Multiple displays, turn ON' -ForegroundColor Cyan
-Write-Host '  "Remember window locations based on monitor connection".' -ForegroundColor Cyan
+Write-Host 'Two manual steps left (Windows does not allow scripts to set them):' -ForegroundColor Cyan
+Write-Host ' 1. Settings > System > Display > Multiple displays: turn ON' -ForegroundColor Cyan
+Write-Host '    "Remember window locations based on monitor connection".' -ForegroundColor Cyan
+Write-Host ' 2. Touchpad swipes on the current screen only: Settings > Bluetooth & devices > Touchpad >' -ForegroundColor Cyan
+Write-Host '    Advanced gestures > three-finger Swipe left = Custom shortcut Win+Ctrl+Alt+Left,' -ForegroundColor Cyan
+Write-Host '    Swipe right = Custom shortcut Win+Ctrl+Alt+Right.' -ForegroundColor Cyan
