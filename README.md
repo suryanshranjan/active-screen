@@ -104,6 +104,12 @@ screens together. Unlike macOS "Displays have separate Spaces", Windows has no p
   screen, the button may have moved, so the next press takes the careful path once (about 0.3 s).
   It then checks the button really opened and corrects itself if not.
 
+## If something doesn't work
+
+Each Win press on a non-main screen writes one line to `%LOCALAPPDATA%\ActiveScreen\activescreen.log`
+(kept under 64 KB): which path it took, how long it took, and whether Start opened. If a press ever needs
+repeating, that file shows why.
+
 ## Tray menu
 
 Each feature can be turned on or off from the tray icon. You'll also find **Start with

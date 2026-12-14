@@ -1,4 +1,4 @@
-// ActiveScreen - make each monitor behave like its own screen on Windows.
+﻿// ActiveScreen - make each monitor behave like its own screen on Windows.
 //
 //  * Win key opens Start on the monitor under the cursor.
 //  * Alt+Tab only switches between windows on the monitor under the cursor.
@@ -11,6 +11,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -23,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 
 namespace ActiveScreen
 {
@@ -532,6 +533,33 @@ namespace ActiveScreen
                 return true;
             }
             return false;
+        }
+    }
+
+    // A short log of what happened on each Win press, for diagnosing problems.
+    // %LOCALAPPDATA%\ActiveScreen\activescreen.log, kept under 64 KB.
+    internal static class Log
+    {
+        private static readonly object Gate = new object();
+        public static void Write(string line)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ActiveScreen");
+                    System.IO.Directory.CreateDirectory(dir);
+                    string file = System.IO.Path.Combine(dir, "activescreen.log");
+                    var fi = new System.IO.FileInfo(file);
+                    if (fi.Exists && fi.Length > 64 * 1024)
+                    {
+                        string[] all = System.IO.File.ReadAllLines(file);
+                        System.IO.File.WriteAllLines(file, all.Skip(all.Length / 2).ToArray());
+                    }
+                    System.IO.File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + line + Environment.NewLine);
+                }
+            }
+            catch { }
         }
     }
 
@@ -1363,8 +1391,9 @@ namespace ActiveScreen
 
         private void Open(IntPtr monitor)
         {
+            var total = Stopwatch.StartNew();
             IntPtr tray = FindSecondaryTaskbar(monitor);
-            if (tray == IntPtr.Zero) { SendPlainWinTap(); return; }
+            if (tray == IntPtr.Zero) { Log.Write("no taskbar on that screen: normal Start"); SendPlainWinTap(); return; }
 
             var mi = new Native.MONITORINFO();
             mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
@@ -1380,48 +1409,62 @@ namespace ActiveScreen
             string layout = bottomDocked ? Layout(monitor, mi, t) : null;
 
             KnownSpot spot;
+            string how;
             if (hidden && bottomDocked && _known.TryGetValue(monitor, out spot) && spot.Layout == layout)
             {
                 // Fast path, about 0.1 s: click the remembered spot as soon as the taskbar starts sliding in,
                 // instead of waiting about 0.3 s for it to finish.
-                QuickOpen(tray, t, mi, spot.X, original);
-                Confirm(root, monitor, spot.X, layout);
-                return;
+                QuickOpen(tray, mi, spot.X, original);
+                how = "fast";
+            }
+            else
+            {
+                int x = CarefulOpen(tray, root, monitor, original);
+                if (x < 0) { Log.Write("Start button never appeared: normal Start (" + total.ElapsedMilliseconds + " ms)"); SendPlainWinTap(); return; }
+                if (bottomDocked) Remember(monitor, x, layout);
+                how = "careful";
             }
 
+            // Did Start open? A mouse or touchpad moving at the wrong moment can stop the taskbar
+            // sliding in, so check and try once more instead of making you press again.
+            string result = Opened(tray, root, mi, monitor, layout);
+            if (result == "open") { Log.Write("Start opened (" + how + ", " + total.ElapsedMilliseconds + " ms)"); return; }
+            Log.Write("Start did not open (" + how + ": " + result + "), retrying");
+            _known.Remove(monitor);
+            Native.GetCursorPos(out original);
+            int x2 = CarefulOpen(tray, root, monitor, original);
+            if (x2 >= 0 && bottomDocked) Remember(monitor, x2, layout);
+            Log.Write("retry " + (x2 >= 0 ? Opened(tray, root, mi, monitor, layout) : "failed") + " (" + total.ElapsedMilliseconds + " ms)");
+        }
+
+        // Reveal the taskbar (holding the cursor on the edge so a moving mouse cannot cancel it),
+        // then click the real Start button. Returns the button's x, or -1.
+        private static int CarefulOpen(IntPtr tray, AutomationElement root, IntPtr monitor, Native.POINT original)
+        {
             AutomationElement button = root.FindFirst(TreeScope.Descendants, StartButton);
             if (button == null)
             {
-                // Auto-hidden taskbar: touch its screen edge so it slides in.
                 Native.POINT edge = RevealPoint(tray, monitor);
-                Native.SetCursorPos(edge.X, edge.Y);
                 var sw = Stopwatch.StartNew();
                 while (button == null && sw.ElapsedMilliseconds < 1500)
                 {
+                    Native.SetCursorPos(edge.X, edge.Y);
                     Thread.Sleep(10);
                     button = root.FindFirst(TreeScope.Descendants, StartButton);
                 }
             }
-
-            if (button == null)
-            {
-                Native.SetCursorPos(original.X, original.Y);
-                SendPlainWinTap(); // better the normal Start menu than nothing
-                return;
-            }
-
-            int x = ClickCenter(button, original);
-            if (bottomDocked) Remember(monitor, x, layout);
+            if (button == null) { Native.SetCursorPos(original.X, original.Y); return -1; }
+            return ClickCenter(button, original);
         }
 
-        private static void QuickOpen(IntPtr tray, Native.RECT hiddenRect, Native.MONITORINFO mi, int x, Native.POINT original)
+        private static void QuickOpen(IntPtr tray, Native.MONITORINFO mi, int x, Native.POINT original)
         {
             int bottom = mi.rcMonitor.Bottom;
-            Native.SetCursorPos(x, bottom - 1);
             var sw = Stopwatch.StartNew();
             Native.RECT r;
             while (sw.ElapsedMilliseconds < 700)
             {
+                Native.SetCursorPos(x, bottom - 1); // hold it on the edge
                 Native.GetWindowRect(tray, out r);
                 if (r.Top <= bottom - 8) break; // a sliver is visible: the button is under the cursor
                 Thread.Sleep(0);
@@ -1432,30 +1475,24 @@ namespace ActiveScreen
             Native.SetCursorPos(original.X, original.Y);
         }
 
-        // Check where the button really is once the taskbar is up, and correct the rare miss.
-        private void Confirm(AutomationElement root, IntPtr monitor, int clickedX, string layout)
+        // While Start is open the taskbar stays up and hides its Start button from UI Automation.
+        // Taskbar back down, or the button visible and off, means Start did not open.
+        private string Opened(IntPtr tray, AutomationElement root, Native.MONITORINFO mi, IntPtr monitor, string layout)
         {
             var sw = Stopwatch.StartNew();
-            AutomationElement button = null;
-            while (button == null && sw.ElapsedMilliseconds < 900)
+            string last = "unknown";
+            while (sw.ElapsedMilliseconds < 450)
             {
-                Thread.Sleep(15);
-                button = root.FindFirst(TreeScope.Descendants, StartButton);
+                Thread.Sleep(30);
+                Native.RECT r;
+                Native.GetWindowRect(tray, out r);
+                if (r.Bottom > mi.rcMonitor.Bottom) { last = "taskbar slid back"; continue; }
+                AutomationElement b = root.FindFirst(TreeScope.Descendants, StartButton);
+                if (b == null) return "open";
+                if (IsOn(b)) return "open";
+                last = "button off";
             }
-            if (button == null) { _known.Remove(monitor); return; }
-            System.Windows.Rect b = button.Current.BoundingRectangle;
-            int realX = (int)(b.X + b.Width / 2);
-            if (Math.Abs(realX - clickedX) <= b.Width / 3) { Remember(monitor, realX, layout); return; }
-
-            // The click landed beside the button (the taskbar changed in a way we could not see).
-            _known.Remove(monitor);
-            if (!IsOn(button))
-            {
-                Native.POINT now;
-                Native.GetCursorPos(out now);
-                ClickCenter(button, now);
-            }
-            Remember(monitor, realX, layout);
+            return last;
         }
 
         private void Remember(IntPtr monitor, int x, string layout)
