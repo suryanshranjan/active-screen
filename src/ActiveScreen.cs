@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
 
 namespace ActiveScreen
 {
@@ -135,7 +135,22 @@ namespace ActiveScreen
             SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
             SystemEvents.SessionEnding += OnSessionEnding;
             Swipes.Apply(_hook.GestureEnabled && Monitors.Multi());
+            _hook.Wanted = Monitors.Multi();
             _hook.Start();
+            _icon.Visible = _hook.Wanted;
+            Log.Write(_hook.Wanted ? "started: two or more screens, active" : "started: one screen, inactive");
+        }
+
+        // One screen: no hooks, no tray icon, nothing of ActiveScreen's left in the way.
+        // A second screen: everything comes back.
+        private void ApplyScreens()
+        {
+            bool multi = Monitors.Multi();
+            _hook.SetWanted(multi);
+            _switcher.SetActive(multi);
+            _icon.Visible = multi;
+            Swipes.Apply(_hook.GestureEnabled && multi);
+            Log.Write(multi ? "two or more screens: active" : "one screen: inactive, Windows untouched");
         }
 
         private static ToolStripMenuItem Toggle(string text, string setting, bool initial, Action<bool> apply)
@@ -163,7 +178,7 @@ namespace ActiveScreen
                 _displayTimer.Tick += delegate
                 {
                     _displayTimer.Stop();
-                    Swipes.Apply(_hook.GestureEnabled && Monitors.Multi());
+                    ApplyScreens();
                 };
             }
             _displayTimer.Stop();
@@ -342,10 +357,20 @@ namespace ActiveScreen
         // The switcher ended on its own (mouse click, or Alt released while we weren't told).
         public void ResetSwitching() { _switching = false; }
 
+        // False with a single screen: then there is no keyboard hook at all and Windows works untouched.
+        public volatile bool Wanted = true;
+
+        public void SetWanted(bool on)
+        {
+            Wanted = on;
+            if (!on) { _winHeld = false; _switching = false; }
+            Reinstall();
+        }
+
         private void Install()
         {
             IntPtr old = _handle;
-            _handle = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, Native.GetModuleHandle(null), 0);
+            _handle = Wanted ? Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _proc, Native.GetModuleHandle(null), 0) : IntPtr.Zero;
             if (old != IntPtr.Zero) Native.UnhookWindowsHookEx(old);
         }
 
@@ -829,6 +854,12 @@ namespace ActiveScreen
             if (attached) Native.AttachThreadInput(me, fgThread, false);
         }
 
+        public void SetActive(bool on)
+        {
+            if (!on) { Cancel(); _gestureMode = false; _form.Hide(); }
+            _tracker.SetActive(on);
+        }
+
         public void Dispose()
         {
             _tracker.Dispose();
@@ -841,7 +872,7 @@ namespace ActiveScreen
     {
         private readonly Dictionary<IntPtr, long> _lastActive = new Dictionary<IntPtr, long>();
         private readonly Native.WinEventProc _proc;
-        private readonly IntPtr _hook;
+        private IntPtr _hook;
         private long _counter;
 
         public WindowTracker()
@@ -850,8 +881,22 @@ namespace ActiveScreen
             var z = EnumCandidates();
             for (int i = z.Count - 1; i >= 0; i--) _lastActive[z[i]] = ++_counter;
             _proc = OnForeground;
-            _hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
-                _proc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
+            SetActive(Monitors.Multi());
+        }
+
+        // Watches window activations only while more than one screen is connected.
+        public void SetActive(bool on)
+        {
+            if (on && _hook == IntPtr.Zero)
+            {
+                _hook = Native.SetWinEventHook(Native.EVENT_SYSTEM_FOREGROUND, Native.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+                    _proc, 0, 0, Native.WINEVENT_OUTOFCONTEXT);
+            }
+            else if (!on && _hook != IntPtr.Zero)
+            {
+                Native.UnhookWinEvent(_hook);
+                _hook = IntPtr.Zero;
+            }
         }
 
         public void Touch(IntPtr h)
@@ -925,7 +970,7 @@ namespace ActiveScreen
             return list;
         }
 
-        public void Dispose() { if (_hook != IntPtr.Zero) Native.UnhookWinEvent(_hook); }
+        public void Dispose() { SetActive(false); }
     }
 
     // Large, sharp app icons from the executable, falling back to the window's own icon.

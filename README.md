@@ -112,6 +112,12 @@ moves that same switcher, with its look and animation, to the screen your cursor
 that screen's windows. When that mod is installed and on, ActiveScreen notices and leaves Alt+Tab to it;
 Start on the current screen keeps working.
 
+## One screen: ActiveScreen switches itself off
+
+When only one screen is connected, ActiveScreen removes its keyboard and window hooks and hides its tray
+icon, so Windows works exactly as it does without it. Plug a second screen in and everything comes back
+within a second.
+
 ## If something doesn't work
 
 Each Win press on a non-main screen writes one line to `%LOCALAPPDATA%\ActiveScreen\activescreen.log`
