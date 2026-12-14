@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Sets up Windows so each monitor behaves like its own screen, and installs ActiveScreen.
 
@@ -58,6 +58,12 @@ if ($Uninstall) {
     Set-ItemProperty $touchpad ThreeFingerRight 1 -Type DWord
     Remove-ItemProperty $touchpad ThreeFingerLeftKeyParams, ThreeFingerRightKeyParams -ErrorAction SilentlyContinue
     Write-Host 'Touchpad: three-finger swipe left/right set back to "Switch apps".'
+  }
+  $tp = Get-ItemProperty $touchpad -ErrorAction SilentlyContinue
+  if ($tp -and $tp.ThreeFingerSlideEnabled -eq 65535 -and $tp.ThreeFingerLeft -eq 1 -and $tp.ThreeFingerRight -eq 1 -and
+      $tp.ThreeFingerUp -eq 2 -and $tp.ThreeFingerDown -eq 3) {
+    # Same values as Windows' preset: show it as "Switch apps and show desktop" again, not "Custom".
+    Set-ItemProperty $touchpad ThreeFingerSlideEnabled 1 -Type DWord
   }
   Write-Host 'ActiveScreen removed.' -ForegroundColor Green
   return
