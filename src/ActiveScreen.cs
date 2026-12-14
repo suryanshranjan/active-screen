@@ -2,7 +2,7 @@
 //
 //  * Win key opens Start on the monitor under the cursor.
 //  * Alt+Tab only switches between windows on the monitor under the cursor.
-//  * Win+Ctrl+Alt+Left/Right (for touchpad swipes) steps through that monitor's windows.
+//  * Optional, off by default: per-screen three-finger swipes (tray menu).
 //
 // Every feature switches itself off while only one monitor is connected, so a single
 // screen behaves exactly like stock Windows.
@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
 
 namespace ActiveScreen
 {
@@ -94,7 +94,7 @@ namespace ActiveScreen
             _hook = new InputHook();
             _hook.StartEnabled = Settings.Get("StartFollowsCursor", true);
             _hook.AltTabEnabled = Settings.Get("PerScreenAltTab", true);
-            _hook.GestureEnabled = Settings.Get("SwipeShortcuts", true);
+            _hook.GestureEnabled = Settings.Get("SwipeShortcuts", false);
             _hook.ShouldOpenStartHere = ShouldOpenStartHere;
             _hook.WinTapped += delegate { _launcher.OpenStartOn(CursorMonitor()); };
             _hook.SwitchBegin += delegate(bool reverse) { _ui.BeginInvoke((Action)delegate { _switcher.Begin(reverse); }); };
@@ -109,7 +109,7 @@ namespace ActiveScreen
                 delegate(bool on) { _hook.StartEnabled = on; }));
             menu.Items.Add(Toggle("Alt+Tab shows only this screen's windows", "PerScreenAltTab", _hook.AltTabEnabled,
                 delegate(bool on) { _hook.AltTabEnabled = on; }));
-            menu.Items.Add(Toggle("Win+Ctrl+Alt+Left/Right switches on this screen (touchpad swipes)", "SwipeShortcuts", _hook.GestureEnabled,
+            menu.Items.Add(Toggle("Per-screen touchpad swipes (off = Windows' own swipes)", "SwipeShortcuts", _hook.GestureEnabled,
                 delegate(bool on) { _hook.GestureEnabled = on; Swipes.Apply(on && Monitors.Multi()); }));
             menu.Items.Add(new ToolStripSeparator());
             var autostart = new ToolStripMenuItem("Start with Windows");

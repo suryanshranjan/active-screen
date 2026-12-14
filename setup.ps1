@@ -1,11 +1,11 @@
-﻿<#
+<#
 .SYNOPSIS
   Sets up Windows so each monitor behaves like its own screen, and installs ActiveScreen.
 
 .DESCRIPTION
   - Shows a taskbar on every monitor, and each taskbar only lists the windows on that monitor.
   - Installs ActiveScreen.exe to %LOCALAPPDATA%\ActiveScreen and starts it with Windows:
-    Start, Alt+Tab and touchpad swipes then work on the monitor your cursor is on.
+    Start and Alt+Tab then work on the monitor your cursor is on.
     With a single monitor ActiveScreen stays out of the way.
   - Checks Microsoft PowerToys FancyZones and tells you which setting makes new windows
     open on the monitor your cursor is on.
@@ -87,35 +87,8 @@ if (-not $SkipTaskbar) {
   if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
 }
 
-# 3. Touchpad: three-finger swipes switch windows on the current screen only.
-$hasTouchpad = (Get-ItemProperty "$touchpad\Status" -ErrorAction SilentlyContinue).Enabled -eq 1
-if ($SkipSwipes) {
-  Write-Host 'Touchpad: left as it is (-SkipSwipes).'
-} elseif (-not $hasTouchpad) {
-  Write-Host 'Touchpad: no precision touchpad found, skipped.'
-} elseif (Test-OurSwipes) {
-  Write-Host 'Touchpad: three-finger swipes already set up.' -ForegroundColor Green
-} else {
-  $t = Get-ItemProperty $touchpad
-  $leftFree = $null -eq $t.ThreeFingerLeft -or $t.ThreeFingerLeft -eq 1
-  $rightFree = $null -eq $t.ThreeFingerRight -or $t.ThreeFingerRight -eq 1
-  $slide = $t.ThreeFingerSlideEnabled
-  if ($leftFree -and $rightFree -and ($null -eq $slide -or $slide -eq 1 -or $slide -eq 65535)) {
-    # Keep Windows' defaults for up (Task view) and down (Show desktop) unless already customised.
-    if ($null -eq $t.ThreeFingerUp) { Set-ItemProperty $touchpad ThreeFingerUp 2 -Type DWord }
-    if ($null -eq $t.ThreeFingerDown) { Set-ItemProperty $touchpad ThreeFingerDown 3 -Type DWord }
-    Set-ItemProperty $touchpad ThreeFingerSlideEnabled 65535 -Type DWord
-    Set-ItemProperty $touchpad ThreeFingerLeft 65535 -Type DWord
-    Set-ItemProperty $touchpad ThreeFingerLeftKeyParams $swipeLeftKeys -Type DWord
-    Set-ItemProperty $touchpad ThreeFingerRight 65535 -Type DWord
-    Set-ItemProperty $touchpad ThreeFingerRightKeyParams $swipeRightKeys -Type DWord
-    Write-Host 'Touchpad: three-finger swipe left/right now switch windows on the current screen.' -ForegroundColor Green
-    Write-Host '  If swipes still behave the old way, sign out and back in once.'
-  } else {
-    Write-Host 'Touchpad: you already customised three-finger swipes, so they were left alone.' -ForegroundColor Yellow
-    Write-Host '  To use ActiveScreen with them, see "Touchpad swipes" in the README.' -ForegroundColor Yellow
-  }
-}
+# 3. Touchpad: three-finger swipes are left as Windows' own. Per-screen swipes can be turned on
+#    from the ActiveScreen tray menu.
 
 # 4. Install and autostart ActiveScreen.
 Stop-ActiveScreen
