@@ -39,8 +39,9 @@ Explorer restarts once while the script runs, so the taskbar disappears for a se
 ## Touchpad swipes on the current screen only
 
 - **Two or more screens:** three-finger **swipe left/right** switches to the previous/next window on
-  the screen your cursor is on, straight to the window, like a Mac. Keep swiping within about
-  1.5 seconds to keep moving through the same list.
+  the screen your cursor is on. The switcher appears on that screen with live previews of only its
+  windows, the highlight slides to the window you swiped to, and it fades out when you stop.
+  Keep swiping within about 1.5 seconds to keep moving through the same list.
 - **One screen:** swipes are Windows' own *Switch apps*, with its animation, exactly as before.
 
 ActiveScreen switches between the two by itself when a screen is plugged in or out. It uses the
@@ -55,7 +56,8 @@ This shortcut is ActiveScreen's own, so it also works with a single screen.
 
 ## Alt+Tab per screen
 
-- <kbd>Alt</kbd>+<kbd>Tab</kbd>: windows on the screen your cursor is on, most recent first.
+- <kbd>Alt</kbd>+<kbd>Tab</kbd>: windows on the screen your cursor is on, most recent first, shown with
+  live previews, icons and titles laid out like Windows 11's own Alt+Tab.
   A quick tap jumps to the previous window on that screen without showing the panel.
 - Hold <kbd>Alt</kbd> and press <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd>, or use the
   arrow keys, to move through the list. Release <kbd>Alt</kbd> or press <kbd>Enter</kbd> to switch,

@@ -1,4 +1,4 @@
-﻿// ActiveScreen - make each monitor behave like its own screen on Windows.
+// ActiveScreen - make each monitor behave like its own screen on Windows.
 //
 //  * Win key opens Start on the monitor under the cursor.
 //  * Alt+Tab only switches between windows on the monitor under the cursor.
@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
 
 namespace ActiveScreen
 {
@@ -583,8 +583,8 @@ namespace ActiveScreen
                 // Safety net: if Alt is up but we never heard about it, finish anyway.
                 if (_active && (Native.GetAsyncKeyState(0x12) & 0x8000) == 0) { Commit(); Ended(); }
             };
-            _gestureHide.Interval = 900;
-            _gestureHide.Tick += delegate { _gestureHide.Stop(); _form.Hide(); };
+            _gestureHide.Interval = 800;
+            _gestureHide.Tick += delegate { _gestureHide.Stop(); _gestureMode = false; _form.FadeOut(); };
             _form.ItemClicked += delegate(int i)
             {
                 if (!_active && !_gestureMode) return;
@@ -598,6 +598,7 @@ namespace ActiveScreen
         {
             _gestureMode = false;
             _gestureHide.Stop();
+            _form.Hide();
             _monitor = TrayApp.CursorMonitor();
             _items = BuildList(_monitor, true);
             IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
@@ -636,7 +637,8 @@ namespace ActiveScreen
             Stop();
         }
 
-        // One step per swipe, straight to the window: no panel, like swiping on a Mac.
+        // One step per swipe: switch straight away, and show this screen's switcher with the
+        // highlight sliding to the new window. It fades out once you stop swiping.
         // With a single monitor the swipe is handed to Windows' own app switching instead.
         public void GestureStep(int d)
         {
@@ -655,7 +657,10 @@ namespace ActiveScreen
             if (_items.Count == 0) return;
             if (_selected < 0) _selected = d > 0 ? 0 : _items.Count - 1;
             else _selected = ((_selected + d) % _items.Count + _items.Count) % _items.Count;
-            SwitchTo(_items[_selected].Handle);
+            SwitchTo(_items[_selected].Handle); // the window switches first; the panel follows
+            if (fresh) foreach (var it in _items) if (it.Icon == null) it.Icon = _icons.Get(it.Handle);
+            _form.ShowOn(_monitor, _items, _selected);
+            RestartGestureHide();
         }
 
         // Windows' own quick Alt+Tab, sent once the swipe's Win/Ctrl/Alt keys are released
@@ -938,14 +943,26 @@ namespace ActiveScreen
         }
     }
 
-    // The panel: a row of app icons with the selected window's title, centered on the screen.
+    // The switcher, laid out like Windows 11's own Alt+Tab: live window previews (the same DWM
+    // thumbnails Windows uses) with each app's icon and title, a highlight that slides to the
+    // chosen window, and a short fade in and out.
     internal sealed class SwitcherForm : Form
     {
         private List<WindowItem> _items = new List<WindowItem>();
-        private readonly List<Rectangle> _cells = new List<Rectangle>();
+        private readonly List<Rectangle> _tiles = new List<Rectangle>();
+        private readonly List<Rectangle> _previews = new List<Rectangle>();
+        private readonly List<IntPtr> _thumbs = new List<IntPtr>();
+        private IntPtr _monitor;
         private int _selected = -1, _hover = -1;
         private float _scale = 1f;
         private Font _font;
+
+        private RectangleF _hl, _hlFrom, _hlTo;
+        private readonly Stopwatch _hlClock = new Stopwatch();
+        private readonly System.Windows.Forms.Timer _anim = new System.Windows.Forms.Timer();
+        private readonly Stopwatch _fadeClock = new Stopwatch();
+        private int _fade; // 1 = fading in, -1 = fading out, 0 = steady
+        private const int SlideMs = 140, FadeInMs = 90, FadeOutMs = 160;
 
         public event Action<int> ItemClicked;
 
@@ -958,6 +975,8 @@ namespace ActiveScreen
             BackColor = Color.FromArgb(32, 32, 32);
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.None;
+            _anim.Interval = 10;
+            _anim.Tick += OnAnimate;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -988,43 +1007,199 @@ namespace ActiveScreen
             Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
         }
 
+        public bool Showing(IntPtr monitor, List<WindowItem> items)
+        {
+            return Visible && _fade >= 0 && monitor == _monitor && items == _items;
+        }
+
         public void ShowOn(IntPtr monitor, List<WindowItem> items, int selected)
         {
+            if (Showing(monitor, items)) { SetSelected(selected); return; }
+            bool wasVisible = Visible;
+            ReleaseThumbs();
             _items = items;
+            _monitor = monitor;
             _selected = selected;
             _hover = -1;
+            if (!IsHandleCreated) CreateHandle();
+
             uint dpiX, dpiY;
             _scale = Native.GetDpiForMonitor(monitor, 0, out dpiX, out dpiY) == 0 ? dpiX / 96f : 1f;
             if (_font != null) _font.Dispose();
-            _font = new Font("Segoe UI", 15f * _scale, GraphicsUnit.Pixel);
+            _font = new Font("Segoe UI", 12f * _scale, GraphicsUnit.Pixel);
 
             var mi = new Native.MONITORINFO();
             mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
             Native.GetMonitorInfo(monitor, ref mi);
             Rectangle work = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
 
-            int cell = S(96), pad = S(18), titleH = S(40);
-            int perRow = Math.Max(1, Math.Min(Math.Max(items.Count, 1), (int)(work.Width * 0.85 - 2 * pad) / cell));
-            int rows = Math.Max(1, (items.Count + perRow - 1) / perRow);
-            int w = Math.Max(perRow * cell + 2 * pad, S(320));
-            int h = rows * cell + 2 * pad + titleH;
+            int outer = S(14), gap = S(4), pad = S(8), header = S(28), thumbH = S(150);
+            int minW = S(120), maxW = S(300);
+            int maxRow = (int)(work.Width * 0.9) - 2 * outer;
 
-            _cells.Clear();
+            // Preview sizes keep each window's shape, at one height per row like Windows does.
+            var widths = new List<int>();
             for (int i = 0; i < items.Count; i++)
             {
-                int row = i / perRow, col = i % perRow;
-                int inRow = Math.Min(perRow, items.Count - row * perRow);
-                int left = (w - inRow * cell) / 2;
-                _cells.Add(new Rectangle(left + col * cell, pad + row * cell, cell, cell));
+                IntPtr thumb = IntPtr.Zero;
+                int w = (int)(thumbH * 1.6f);
+                if (!Native.IsIconic(items[i].Handle) &&
+                    Native.DwmRegisterThumbnail(Handle, items[i].Handle, out thumb) == 0 && thumb != IntPtr.Zero)
+                {
+                    Native.SIZE src;
+                    if (Native.DwmQueryThumbnailSourceSize(thumb, out src) == 0 && src.cy > 0)
+                        w = (int)(thumbH * (float)src.cx / src.cy);
+                }
+                else thumb = IntPtr.Zero;
+                _thumbs.Add(thumb);
+                widths.Add(Math.Max(minW, Math.Min(maxW, w)));
             }
 
-            Rectangle b = new Rectangle(work.Left + (work.Width - w) / 2, work.Top + (work.Height - h) / 2, w, h);
-            if (!Visible) { Bounds = b; Show(); }
+            // Wrap into rows, each row centered.
+            var rows = new List<List<int>>();
+            var row = new List<int>();
+            int rowW = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                int tw = widths[i] + 2 * pad;
+                if (row.Count > 0 && rowW + gap + tw > maxRow) { rows.Add(row); row = new List<int>(); rowW = 0; }
+                rowW += (row.Count > 0 ? gap : 0) + tw;
+                row.Add(i);
+            }
+            if (row.Count > 0) rows.Add(row);
+
+            int tileH = pad + header + thumbH + pad;
+            int formW = S(320), formH;
+            foreach (var r in rows)
+            {
+                int w = 0;
+                foreach (int i in r) w += widths[i] + 2 * pad;
+                w += gap * (r.Count - 1);
+                formW = Math.Max(formW, w + 2 * outer);
+            }
+            formH = rows.Count == 0 ? S(80) : 2 * outer + rows.Count * tileH + (rows.Count - 1) * gap;
+
+            _tiles.Clear();
+            _previews.Clear();
+            for (int ri = 0; ri < rows.Count; ri++)
+            {
+                int w = 0;
+                foreach (int i in rows[ri]) w += widths[i] + 2 * pad;
+                w += gap * (rows[ri].Count - 1);
+                int x = (formW - w) / 2, y = outer + ri * (tileH + gap);
+                foreach (int i in rows[ri])
+                {
+                    int tw = widths[i] + 2 * pad;
+                    _tiles.Add(new Rectangle(x, y, tw, tileH));
+                    _previews.Add(new Rectangle(x + pad, y + pad + header, widths[i], thumbH));
+                    x += tw + gap;
+                }
+            }
+
+            for (int i = 0; i < _thumbs.Count; i++)
+            {
+                if (_thumbs[i] == IntPtr.Zero) continue;
+                var props = new Native.DWM_THUMBNAIL_PROPERTIES();
+                props.dwFlags = 0x1 | 0x4 | 0x8 | 0x10; // destination, opacity, visible, whole window
+                Rectangle p = FitPreview(i);
+                props.rcDestination = new Native.RECT { Left = p.Left, Top = p.Top, Right = p.Right, Bottom = p.Bottom };
+                props.opacity = 255;
+                props.fVisible = 1;
+                props.fSourceClientAreaOnly = 0;
+                Native.DwmUpdateThumbnailProperties(_thumbs[i], ref props);
+            }
+
+            Rectangle b = new Rectangle(work.Left + (work.Width - formW) / 2, work.Top + (work.Height - formH) / 2, formW, formH);
+            _hl = _hlTo = _hlFrom = HighlightFor(_selected);
+            if (!wasVisible)
+            {
+                Opacity = 0;
+                Bounds = b;
+                Show();
+            }
             Native.SetWindowPos(Handle, new IntPtr(-1), b.X, b.Y, b.Width, b.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            if (!wasVisible || _fade < 0) { _fade = 1; _fadeClock.Restart(); _anim.Start(); }
             Invalidate();
         }
 
-        public void SetSelected(int i) { _selected = i; Invalidate(); }
+        // The preview keeps the window's shape inside its slot.
+        private Rectangle FitPreview(int i)
+        {
+            Rectangle slot = _previews[i];
+            Native.SIZE src;
+            if (_thumbs[i] == IntPtr.Zero || Native.DwmQueryThumbnailSourceSize(_thumbs[i], out src) != 0 || src.cx <= 0 || src.cy <= 0)
+                return slot;
+            float k = Math.Min((float)slot.Width / src.cx, (float)slot.Height / src.cy);
+            int w = (int)(src.cx * k), h = (int)(src.cy * k);
+            return new Rectangle(slot.X + (slot.Width - w) / 2, slot.Y + (slot.Height - h) / 2, w, h);
+        }
+
+        public void SetSelected(int i)
+        {
+            if (i == _selected) return;
+            _selected = i;
+            _hlFrom = _hl;
+            _hlTo = HighlightFor(i);
+            _hlClock.Restart();
+            _anim.Start();
+        }
+
+        public void FadeOut()
+        {
+            if (!Visible || _fade < 0) return;
+            _fade = -1;
+            _fadeClock.Restart();
+            _anim.Start();
+        }
+
+        public new void Hide()
+        {
+            _fade = 0;
+            _anim.Stop();
+            base.Hide();
+            ReleaseThumbs();
+        }
+
+        private RectangleF HighlightFor(int i)
+        {
+            if (i < 0 || i >= _tiles.Count) return RectangleF.Empty;
+            return _tiles[i];
+        }
+
+        private void OnAnimate(object sender, EventArgs e)
+        {
+            bool busy = false;
+            if (_hlClock.IsRunning)
+            {
+                float t = Math.Min(1f, _hlClock.ElapsedMilliseconds / (float)SlideMs);
+                float k = 1f - (1f - t) * (1f - t) * (1f - t); // ease out
+                _hl = new RectangleF(
+                    _hlFrom.X + (_hlTo.X - _hlFrom.X) * k, _hlFrom.Y + (_hlTo.Y - _hlFrom.Y) * k,
+                    _hlFrom.Width + (_hlTo.Width - _hlFrom.Width) * k, _hlFrom.Height + (_hlTo.Height - _hlFrom.Height) * k);
+                if (_hlFrom.IsEmpty) _hl = _hlTo;
+                if (t >= 1f) _hlClock.Reset(); else busy = true;
+                Invalidate();
+            }
+            if (_fade != 0)
+            {
+                int ms = _fade > 0 ? FadeInMs : FadeOutMs;
+                double t = Math.Min(1.0, _fadeClock.ElapsedMilliseconds / (double)ms);
+                Opacity = _fade > 0 ? t : 1.0 - t;
+                if (t >= 1.0)
+                {
+                    if (_fade < 0) { Hide(); return; }
+                    _fade = 0;
+                }
+                else busy = true;
+            }
+            if (!busy) _anim.Stop();
+        }
+
+        private void ReleaseThumbs()
+        {
+            foreach (IntPtr t in _thumbs) if (t != IntPtr.Zero) Native.DwmUnregisterThumbnail(t);
+            _thumbs.Clear();
+        }
 
         private int S(int v) { return (int)Math.Round(v * _scale); }
 
@@ -1033,32 +1208,59 @@ namespace ActiveScreen
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            int icon = S(56);
-            for (int i = 0; i < _items.Count && i < _cells.Count; i++)
+            if (_items.Count == 0)
             {
-                Rectangle c = _cells[i];
-                if (i == _selected || i == _hover)
-                {
-                    Rectangle hi = Rectangle.Inflate(c, -S(6), -S(6));
-                    using (var path = Rounded(hi, S(10)))
-                    using (var br = new SolidBrush(i == _selected ? Color.FromArgb(78, 78, 78) : Color.FromArgb(52, 52, 52)))
-                        g.FillPath(br, path);
-                }
-                if (_items[i].Icon != null)
-                    g.DrawImage(_items[i].Icon, c.X + (c.Width - icon) / 2, c.Y + (c.Height - icon) / 2, icon, icon);
+                TextRenderer.DrawText(g, "No windows on this screen", _font, ClientRectangle, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
             }
-            string title = _items.Count == 0 ? "No windows on this screen"
-                : (_selected >= 0 && _selected < _items.Count ? _items[_selected].Title : "");
-            Rectangle tr = new Rectangle(S(16), ClientSize.Height - S(18) - S(34), ClientSize.Width - S(32), S(34));
-            if (_items.Count == 0) tr = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
-            TextRenderer.DrawText(g, title, _font, tr, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            if (_hover >= 0 && _hover < _tiles.Count && _hover != _selected)
+                using (var path = Rounded(_tiles[_hover], S(8)))
+                using (var br = new SolidBrush(Color.FromArgb(46, 46, 46)))
+                    g.FillPath(br, path);
+            if (!_hl.IsEmpty)
+            {
+                Rectangle hl = Rectangle.Round(_hl);
+                using (var path = Rounded(hl, S(8)))
+                using (var br = new SolidBrush(Color.FromArgb(52, 52, 52)))
+                using (var pen = new Pen(Color.FromArgb(235, 235, 235), Math.Max(2f, 2.5f * _scale)))
+                {
+                    g.FillPath(br, path);
+                    g.DrawPath(pen, path);
+                }
+            }
+            int pad = S(8), header = S(28), icon = S(16);
+            for (int i = 0; i < _items.Count && i < _tiles.Count; i++)
+            {
+                Rectangle t = _tiles[i];
+                if (_items[i].Icon != null)
+                    g.DrawImage(_items[i].Icon, t.X + pad, t.Y + pad + (header - icon) / 2 - S(2), icon, icon);
+                Rectangle tr = new Rectangle(t.X + pad + icon + S(8), t.Y + pad, t.Width - 2 * pad - icon - S(8), header - S(4));
+                TextRenderer.DrawText(g, _items[i].Title, _font, tr, Color.White,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                if (_thumbs.Count > i && _thumbs[i] == IntPtr.Zero)
+                {
+                    // Minimized: Windows shows the app's icon in place of a preview.
+                    Rectangle p = _previews[i];
+                    using (var br = new SolidBrush(Color.FromArgb(44, 44, 44)))
+                    using (var path = Rounded(p, S(4)))
+                        g.FillPath(br, path);
+                    int big = S(48);
+                    if (_items[i].Icon != null)
+                        g.DrawImage(_items[i].Icon, p.X + (p.Width - big) / 2, p.Y + (p.Height - big) / 2, big, big);
+                }
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             int h = HitTest(e.Location);
             if (h != _hover) { _hover = h; Invalidate(); }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hover != -1) { _hover = -1; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1069,14 +1271,20 @@ namespace ActiveScreen
 
         private int HitTest(Point p)
         {
-            for (int i = 0; i < _cells.Count; i++) if (_cells[i].Contains(p)) return i;
+            for (int i = 0; i < _tiles.Count; i++) if (_tiles[i].Contains(p)) return i;
             return -1;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            ReleaseThumbs();
+            base.Dispose(disposing);
         }
 
         private static GraphicsPath Rounded(Rectangle r, int radius)
         {
             var p = new GraphicsPath();
-            int d = radius * 2;
+            int d = Math.Max(1, radius * 2);
             p.AddArc(r.X, r.Y, d, d, 180, 90);
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -1537,6 +1745,18 @@ namespace ActiveScreen
         [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr64(IntPtr h, int index);
         [DllImport("user32.dll", EntryPoint = "GetClassLongW")] private static extern uint GetClassLong32(IntPtr h, int index);
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE { public int cx, cy; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DWM_THUMBNAIL_PROPERTIES
+        {
+            public uint dwFlags; public RECT rcDestination; public RECT rcSource;
+            public byte opacity; public int fVisible; public int fSourceClientAreaOnly;
+        }
+        [DllImport("dwmapi.dll")] public static extern int DwmRegisterThumbnail(IntPtr dest, IntPtr src, out IntPtr thumb);
+        [DllImport("dwmapi.dll")] public static extern int DwmUnregisterThumbnail(IntPtr thumb);
+        [DllImport("dwmapi.dll")] public static extern int DwmQueryThumbnailSourceSize(IntPtr thumb, out SIZE size);
+        [DllImport("dwmapi.dll")] public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
         [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
