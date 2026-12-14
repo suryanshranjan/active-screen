@@ -191,12 +191,12 @@ open the touchpad, taskbar and display settings, or exit.
 
 - **Unplug your second screen**: ActiveScreen switches itself off within a second. It removes its
   keyboard and window hooks and hides its tray icon, so Windows works exactly as if it weren't installed.
-  It also turns its Windhawk mods off and closes Windhawk itself, tray icon included, so Windows' own
+  It closes PowerToys if it started it, turns its Windhawk mods off and closes Windhawk itself, tray icon included, so Windows' own
   Alt+Tab, swipes and desktops run without it (needs the one-time permission from
   [step 2](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)). If you use other Windhawk mods,
   Windhawk stays open for them. A mod you had turned off yourself stays off.
-- **Plug it back in**: everything comes back on its own within a few seconds, including Windhawk and
-  the mods ActiveScreen turned off. Nothing to restart.
+- **Plug it back in**: everything comes back on its own within a few seconds, including Windhawk,
+  the mods ActiveScreen turned off, and PowerToys (if FancyZones is on and PowerToys isn't already running). Nothing to restart.
 
 With one screen ActiveScreen stays in the background using no hooks, only waiting for a second screen.
 
@@ -206,7 +206,7 @@ With one screen ActiveScreen stays in the background using no hooks, only waitin
 
 | What you want | How |
 | --- | --- |
-| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) → FancyZones → *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off**. Also PowerToys → General → **Run at startup** on, or it stops working after a restart. Windows that are already open stay on their own screen |
+| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) → FancyZones → *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off**. You don't need *Run at startup*: ActiveScreen starts PowerToys when a second screen is connected and closes it again with one screen (only if ActiveScreen was the one that started it). Windows that are already open stay on their own screen |
 | Per-screen swipes without Windhawk | Tray menu → **Per-screen touchpad swipes**. ActiveScreen then sets three-finger swipe left/right to its own shortcut (<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>) while two or more screens are connected, and puts Windows' *Switch apps* back with one screen, on exit and at sign-out. Off by default; the Windhawk mod is the better choice because it keeps Windows' own animation |
 | Smoother laptop screen | Settings → System → Display → Advanced display → choose a higher refresh rate if your screen supports it |
 
@@ -231,7 +231,7 @@ Microsoft offers no setting for it. The closest you can get without replacing Wi
 | Problem | Fix |
 | --- | --- |
 | Three-finger swipe does nothing | Settings → Touchpad → Three-finger gestures → **Swipes** must be *Switch apps and show desktop*, not *Custom* or *Nothing* |
-| New apps open on the other screen | PowerToys must be running (tray icon). Turn on PowerToys → General → **Run at startup** |
+| New apps open on the other screen | PowerToys must be running (tray icon) with FancyZones on. ActiveScreen starts it with two screens; check the log for "PowerToys: started" |
 | Swipe up / <kbd>Win</kbd>+<kbd>Tab</kbd> opens Task view on the main screen | Install the **Task view on cursor monitor** mod ([step 2.6](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)) |
 | Swipe or Alt+Tab still appears on the main screen | Open Windhawk and check that **Alt+Tab per monitor** is installed and not disabled. If you just installed it, wait a few seconds |
 | <kbd>Win</kbd> opens Start on the main screen | Check the tray icon is there (it only shows with two or more screens) and **Win key opens Start on this screen** is ticked. Also make sure **Show my taskbar on all displays** is on (Settings → Personalization → Taskbar → Taskbar behaviors) |

@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.12.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.13.0.0")]
 
 namespace ActiveScreen
 {
@@ -140,6 +140,7 @@ namespace ActiveScreen
             _icon.Visible = _hook.Wanted;
             Log.Write(_hook.Wanted ? "started: two or more screens, active" : "started: one screen, inactive");
             Windhawk.ApplyScreens(_hook.Wanted);
+            PowerToys.ApplyScreens(_hook.Wanted);
         }
 
         // One screen: no hooks, no tray icon, nothing of ActiveScreen's left in the way.
@@ -153,6 +154,7 @@ namespace ActiveScreen
             Swipes.Apply(_hook.GestureEnabled && multi);
             Log.Write(multi ? "two or more screens: active" : "one screen: inactive, Windows untouched");
             Windhawk.ApplyScreens(multi);
+            PowerToys.ApplyScreens(multi);
         }
 
         private static ToolStripMenuItem Toggle(string text, string setting, bool initial, Action<bool> apply)
@@ -618,6 +620,76 @@ namespace ActiveScreen
             }
             catch { _on = false; }
             return _on;
+        }
+    }
+
+    // PowerToys FancyZones can open new windows on the monitor in use. That only matters with two
+    // screens, so ActiveScreen starts PowerToys when a second screen is connected (if it isn't
+    // already running) and closes it again with one screen, but only if ActiveScreen started it.
+    // A PowerToys you started yourself, or one set to run at startup, is never closed.
+    internal static class PowerToys
+    {
+        private const string StartedFlag = "PowerToysStartedByUs";
+        private const int ID_CLOSE_MENU_COMMAND = 40001; // PowerToys runner tray menu "Exit"
+        private const int WM_COMMAND = 0x0111;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private static string ExePath()
+        {
+            string[] candidates =
+            {
+                System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"PowerToys\PowerToys.exe"),
+                System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"PowerToys\PowerToys.exe"),
+            };
+            return candidates.FirstOrDefault(System.IO.File.Exists);
+        }
+
+        private static bool Running() { return Process.GetProcessesByName("PowerToys").Length > 0; }
+
+        // Only worth it when FancyZones is on in PowerToys.
+        private static bool FancyZonesOn()
+        {
+            try
+            {
+                string file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\PowerToys\settings.json");
+                if (!System.IO.File.Exists(file)) return false;
+                string json = System.IO.File.ReadAllText(file);
+                return System.Text.RegularExpressions.Regex.IsMatch(json, "\"FancyZones\"\\s*:\\s*true");
+            }
+            catch { return false; }
+        }
+
+        public static void ApplyScreens(bool multi)
+        {
+            try
+            {
+                if (multi)
+                {
+                    string exe = ExePath();
+                    if (exe == null || Running() || !FancyZonesOn()) return;
+                    var psi = new ProcessStartInfo(exe);
+                    psi.UseShellExecute = true;
+                    psi.WorkingDirectory = System.IO.Path.GetDirectoryName(exe);
+                    Process.Start(psi);
+                    Settings.Set(StartedFlag, true);
+                    Log.Write("PowerToys: started (two screens)");
+                }
+                else if (Settings.Get(StartedFlag, false))
+                {
+                    Settings.Set(StartedFlag, false);
+                    IntPtr tray = FindWindow("PToyTrayIconWindow", "PToyTrayIconWindow");
+                    if (tray != IntPtr.Zero)
+                    {
+                        PostMessage(tray, WM_COMMAND, (IntPtr)ID_CLOSE_MENU_COMMAND, IntPtr.Zero);
+                        Log.Write("PowerToys: closed (one screen)");
+                    }
+                }
+            }
+            catch (Exception e) { Log.Write("PowerToys: " + e.Message); }
         }
     }
 

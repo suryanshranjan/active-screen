@@ -155,11 +155,7 @@ if (Test-Path $fz) {
   if ($active -and -not $lastZone) {
     Write-Host 'PowerToys FancyZones: new windows open on the active monitor.' -ForegroundColor Green
     if ($general -and -not $general.startup) {
-      Write-Host '  But PowerToys does not start with Windows, so after a restart this stops working.' -ForegroundColor Yellow
-      Write-Host '  Open PowerToys > General and turn ON "Run at startup".' -ForegroundColor Yellow
-    }
-    if (-not (Get-Process PowerToys -ErrorAction SilentlyContinue)) {
-      Write-Host '  PowerToys is not running right now: start it from the Start menu.' -ForegroundColor Yellow
+      Write-Host '  ActiveScreen starts PowerToys when a second screen is connected and closes it with one.' -ForegroundColor Green
     }
   } else {
     Write-Host 'PowerToys FancyZones: open PowerToys > FancyZones > Window behavior and turn ON' -ForegroundColor Yellow
