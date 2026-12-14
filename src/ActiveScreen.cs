@@ -1,4 +1,4 @@
-﻿// ActiveScreen - make each monitor behave like its own screen on Windows.
+// ActiveScreen - make each monitor behave like its own screen on Windows.
 //
 //  * Win key opens Start on the monitor under the cursor.
 //  * Alt+Tab only switches between windows on the monitor under the cursor.
@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
 
 namespace ActiveScreen
 {
@@ -194,7 +194,21 @@ namespace ActiveScreen
             IntPtr monitor = CursorMonitor();
             IntPtr primary = Native.MonitorFromPoint(new Native.POINT(), Native.MONITOR_DEFAULTTOPRIMARY);
             if (monitor == primary) return false; // Windows already opens Start there
+            if (StartOrSearchOpen()) return false; // let Windows' own Win press close it
             return StartLauncher.FindSecondaryTaskbar(monitor) != IntPtr.Zero;
+        }
+
+        // True while Start (or the search pane) is open and in front.
+        private static bool StartOrSearchOpen()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(fg, out pid);
+            string path = Native.ProcessPath(pid) ?? "";
+            string name = System.IO.Path.GetFileName(path).ToLowerInvariant();
+            return name == "startmenuexperiencehost.exe" || name == "searchhost.exe" || name == "searchapp.exe"
+                || name == "shellexperiencehost.exe";
         }
 
         private static bool IsAutostart()
@@ -504,6 +518,7 @@ namespace ActiveScreen
                         if (k.GetValue("ThreeFingerDown") == null) k.SetValue("ThreeFingerDown", 3, RegistryValueKind.DWord);
                         k.SetValue("ThreeFingerSlideEnabled", CustomShortcut, RegistryValueKind.DWord);
                     }
+                    if (!perScreen) changed |= RestorePreset(k);
                     if (changed)
                     {
                         IntPtr r;
@@ -533,6 +548,26 @@ namespace ActiveScreen
                 return true;
             }
             return false;
+        }
+
+        // Earlier versions left three-finger swipes on the "Custom" preset after switching back,
+        // with values that equal Windows' "Switch apps and show desktop". Put the preset itself back.
+        private static bool RestorePreset(RegistryKey k)
+        {
+            if (Int(k, "ThreeFingerSlideEnabled") != CustomShortcut) return false;
+            if (Int(k, "ThreeFingerLeft") != SwitchApps || Int(k, "ThreeFingerRight") != SwitchApps) return false;
+            if (Int(k, "ThreeFingerUp") != 2 || Int(k, "ThreeFingerDown") != 3) return false;
+            if (Int(k, "ThreeFingerLeftKeyParams") != LeftKeys || Int(k, "ThreeFingerRightKeyParams") != RightKeys) return false; // not left by us
+            k.SetValue("ThreeFingerSlideEnabled", 1, RegistryValueKind.DWord);
+            k.DeleteValue("ThreeFingerLeftKeyParams", false);
+            k.DeleteValue("ThreeFingerRightKeyParams", false);
+            return true;
+        }
+
+        private static int Int(RegistryKey k, string name)
+        {
+            object v = k.GetValue(name);
+            return v is int ? (int)v : -1;
         }
     }
 
@@ -1446,7 +1481,7 @@ namespace ActiveScreen
             {
                 Native.POINT edge = RevealPoint(tray, monitor);
                 var sw = Stopwatch.StartNew();
-                while (button == null && sw.ElapsedMilliseconds < 1500)
+                while (button == null && sw.ElapsedMilliseconds < 700)
                 {
                     Native.SetCursorPos(edge.X, edge.Y);
                     Thread.Sleep(10);
