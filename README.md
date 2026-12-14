@@ -4,23 +4,31 @@
 
 With an extended display, Windows treats your monitors as one big desk: the Start menu always opens
 on the main screen, and Alt+Tab and the three-finger touchpad swipe always show up on the main screen
-with windows from every screen. This project fixes that with two small pieces:
+with windows from every screen. This project fixes that with a few small pieces:
 
 - **ActiveScreen**: a tiny tray app (this repo) that makes <kbd>Win</kbd> open Start on the screen
   your cursor is on.
 - **The free Windhawk mod "Alt+Tab per monitor"**: it moves Windows' *own* Alt+Tab and three-finger
   swipe switcher, with the same look and animation, to the screen your cursor is on, showing only that
   screen's windows.
+- **The "Task view on cursor monitor" mod** (in this repo, for Windhawk): Windows' own Task view
+  (three-finger swipe up, <kbd>Win</kbd>+<kbd>Tab</kbd>) opens on the screen your cursor is on.
+- **PowerToys FancyZones** (optional): new apps open on the screen your cursor is on.
+
+When you unplug down to one screen, ActiveScreen switches all of this off (it closes Windhawk and
+PowerToys too, if it started them) and Windows works exactly as it did before.
 
 | | Windows on its own | With this setup |
 | --- | --- | --- |
 | <kbd>Win</kbd> | Start opens on the main screen | Start opens on the screen your cursor is on |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | On the main screen, every window | On the screen your cursor is on, only its windows |
 | Three-finger swipe left/right | On the main screen, every window | On the screen your cursor is on, only its windows |
+| Three-finger swipe up / <kbd>Win</kbd>+<kbd>Tab</kbd> | Task view on a screen Windows picks | Task view on the screen your cursor is on |
+| Opening a new app | On the main screen or where it last was | On the screen your cursor is on (PowerToys) |
 | Taskbar | Every app on every taskbar | Each screen's taskbar shows only its own apps |
-| **Only one screen connected** | Normal Windows | **Normal Windows, exactly as before.** ActiveScreen switches itself off |
+| **Only one screen connected** | Normal Windows | **Normal Windows, exactly as before.** ActiveScreen, the mods, Windhawk and PowerToys switch off |
 
-Nothing is redrawn or replaced: Start, the taskbar, Alt+Tab and the swipe animation are all Windows' own.
+Nothing is redrawn or replaced: Start, the taskbar, Alt+Tab, Task view and the swipe animations are all Windows' own.
 
 ---
 
@@ -286,6 +294,13 @@ Microsoft offers no setting for it. The closest you can get without replacing Wi
   Windows and shows its own switcher with DWM live previews, ordered by recent use.
 - **Steps aside** when the window in front belongs to an app running as administrator, and for any
   shortcut it doesn't own.
+- **Task view mod.** [`windhawk/task-view-on-cursor-monitor.wh.cpp`](windhawk/task-view-on-cursor-monitor.wh.cpp)
+  hooks `TaskViewHost::Show` in `twinui.pcshell.dll` (inside `explorer.exe`) and hands it the cursor's
+  monitor instead of the one Windows picked. Task view itself is untouched. With one monitor it passes
+  the call straight through.
+- **PowerToys.** With two screens, if FancyZones is on and PowerToys isn't running, ActiveScreen starts
+  it and remembers that it did. With one screen it closes it again through PowerToys' own tray *Exit*
+  command, but only if it started it.
 - **Windhawk mods with one screen.** Windhawk keeps its mod list under `HKLM`, which ActiveScreen can't
   write. On a change to one screen it starts the `Windhawk mods off` task (`schtasks /run`), which sets
   `Disabled = 1` on the mods that are on and notes them, then closes Windhawk if no other mod is on.
@@ -323,6 +338,7 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a `v
 - [Windhawk](https://windhawk.net) by Ramen Software, the
   [Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor) mod by L3r0y, and the
   [Secondary Monitor Pin](https://windhawk.net/mods/secondary-monitor-pin) mod by tafadias.
+- [Microsoft PowerToys](https://github.com/microsoft/PowerToys) FancyZones.
 
 ## License
 
