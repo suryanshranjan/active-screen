@@ -33,9 +33,14 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # Windhawk's mod list is admin-only: windhawk-tasks.ps1 (run elevated, one UAC prompt) adds two
 # scheduled tasks so ActiveScreen can switch its Windhawk mods off with one screen and back on.
 $windhawkTasks = Join-Path $PSScriptRoot 'windhawk-tasks.ps1'
-function Test-WindhawkTasks {
+function Test-WindhawkTasksPresent {
   & cmd.exe /c 'schtasks.exe /query /tn "\ActiveScreen\Windhawk mods on" >nul 2>&1'
   return $LASTEXITCODE -eq 0
+}
+function Test-WindhawkTasks {
+  # Present and current: version 2 also closes Windhawk itself with one screen.
+  $xml = & cmd.exe /c 'schtasks.exe /query /tn "\ActiveScreen\Windhawk mods on" /xml 2>nul'
+  return ($LASTEXITCODE -eq 0) -and (($xml -join '') -match 'tasks v2')
 }
 function Invoke-WindhawkTasks([string]$arguments) {
   $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList (
@@ -63,7 +68,7 @@ function Test-OurSwipes {
 
 if ($Uninstall) {
   Stop-ActiveScreen
-  if ((Test-WindhawkTasks) -and (Test-Path $windhawkTasks)) {
+  if ((Test-WindhawkTasksPresent) -and (Test-Path $windhawkTasks)) {
     Write-Host 'Removing the Windhawk tasks (Windows asks for permission)...'
     try {
       if (Invoke-WindhawkTasks '-Remove') { Write-Host 'Windhawk tasks removed; your mods are left on.' }
@@ -120,7 +125,7 @@ if (-not $SkipTaskbar) {
 # 4. Windhawk (before ActiveScreen starts, so it finds the tasks): let ActiveScreen switch its mods off with one screen and back on with two.
 if (-not $SkipWindhawk -and (Test-Path 'HKLM:\SOFTWARE\Windhawk') -and (Test-Path $windhawkTasks)) {
   if (Test-WindhawkTasks) {
-    Write-Host 'Windhawk: tasks already set up; mods switch off with one screen.' -ForegroundColor Green
+    Write-Host 'Windhawk: tasks already set up; Windhawk closes with one screen.' -ForegroundColor Green
   } else {
     Write-Host 'Windhawk found. Adding two tasks so its mods switch off with one screen (Windows asks for permission)...'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value

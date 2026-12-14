@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.10.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.11.0.0")]
 
 namespace ActiveScreen
 {
@@ -529,7 +529,8 @@ namespace ActiveScreen
     // When it is installed and on, ActiveScreen leaves Alt+Tab to it.
     //
     // With one screen, ActiveScreen also switches its Windhawk mods off (alt-tab-per-monitor,
-    // secondary-monitor-pin) and back on when a second screen is plugged in. Windhawk's mod list
+    // secondary-monitor-pin), and closes Windhawk itself if no other mod is on. Both come back
+    // when a second screen is plugged in. Windhawk's mod list
     // is admin-only, so this goes through two scheduled tasks that windhawk-tasks.ps1 creates
     // (setup.ps1 runs it). Without those tasks the mods are simply left as they are.
     internal static class Windhawk
@@ -543,11 +544,22 @@ namespace ActiveScreen
         {
             try
             {
-                if (multi && MarkedOff().Length > 0) RunTask("Windhawk mods on");
-                else if (!multi && OurMods.Any(ModOn)) RunTask("Windhawk mods off");
+                if (multi && (MarkedOff().Length > 0 || StoppedByUs())) RunTask("Windhawk mods on");
+                else if (!multi && (OurMods.Any(ModOn) || Process.GetProcessesByName("windhawk").Length > 0))
+                    RunTask("Windhawk mods off");
             }
             catch (Exception e) { Log.Write("Windhawk: " + e.Message); }
             _checked = Environment.TickCount - 60000;
+        }
+
+        // The "off" task closed Windhawk itself (it does that only when no other mod is on).
+        private static bool StoppedByUs()
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ActiveScreen"))
+            {
+                object v = k == null ? null : k.GetValue("WindhawkStopped");
+                return v is int && (int)v != 0;
+            }
         }
 
         private static string[] MarkedOff()

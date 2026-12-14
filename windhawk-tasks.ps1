@@ -7,8 +7,11 @@
   Windhawk keeps its mod list in HKLM, which only an administrator can change. This script
   (run once, as administrator; setup.ps1 does that for you) creates two scheduled tasks:
 
-    \ActiveScreen\Windhawk mods off  - turns off the mods below that are on, and notes which
-    \ActiveScreen\Windhawk mods on   - turns back on only the mods the "off" task turned off
+    \ActiveScreen\Windhawk mods off  - turns off the mods below that are on, and notes which.
+                                      If no other Windhawk mod is on, it then closes Windhawk
+                                      completely (service and tray icon).
+    \ActiveScreen\Windhawk mods on   - turns back on only the mods the "off" task turned off,
+                                      and starts Windhawk again if the "off" task closed it.
 
   Mods handled: alt-tab-per-monitor, secondary-monitor-pin. Your other Windhawk mods are
   never touched. The tasks run fixed commands as SYSTEM, take no input, and the only thing
@@ -29,17 +32,31 @@ $onName = 'Windhawk mods on'
 
 $common = @'
 $mods = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods'
-$mark = 'HKLM:\SOFTWARE\ActiveScreen\WindhawkOff'
+$root = 'HKLM:\SOFTWARE\ActiveScreen'
+$mark = "$root\WindhawkOff"
+$ours = 'alt-tab-per-monitor', 'secondary-monitor-pin'
+$exe = $null
+$svcKey = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Windhawk' -ErrorAction SilentlyContinue
+if ($svcKey -and $svcKey.ImagePath -match '^"?([^"]+?\.exe)') { $exe = $Matches[1] }
 '@
 $offScript = $common + @'
 
-foreach ($n in 'alt-tab-per-monitor', 'secondary-monitor-pin') {
+foreach ($n in $ours) {
   $k = "$mods\$n"
   if ((Test-Path $k) -and ((Get-ItemProperty $k).Disabled -ne 1)) {
     if (-not (Test-Path $mark)) { New-Item $mark -Force | Out-Null }
     New-ItemProperty $mark $n -Value 1 -PropertyType DWord -Force | Out-Null
     Set-ItemProperty $k Disabled 1 -Type DWord
   }
+}
+# Close Windhawk itself too, but only if nothing else of the user's runs in it.
+$others = @(Get-ChildItem $mods -ErrorAction SilentlyContinue | Where-Object {
+  $ours -notcontains $_.PSChildName -and (Get-ItemProperty $_.PSPath).Disabled -ne 1 })
+$svc = Get-Service Windhawk -ErrorAction SilentlyContinue
+if ($exe -and $others.Count -eq 0 -and $svc -and $svc.Status -eq 'Running') {
+  if (-not (Test-Path $root)) { New-Item $root -Force | Out-Null }
+  New-ItemProperty $root WindhawkStopped -Value 1 -PropertyType DWord -Force | Out-Null
+  & $exe -exit -wait -timeout 15000
 }
 '@
 $onScript = $common + @'
@@ -50,6 +67,11 @@ if (Test-Path $mark) {
     if (Test-Path $k) { Set-ItemProperty $k Disabled 0 -Type DWord }
     Remove-ItemProperty $mark $n
   }
+}
+if ((Get-ItemProperty $root -ErrorAction SilentlyContinue).WindhawkStopped) {
+  Remove-ItemProperty $root WindhawkStopped
+  $svc = Get-Service Windhawk -ErrorAction SilentlyContinue
+  if ($exe -and $svc -and $svc.Status -ne 'Running') { & $exe -service-start }
 }
 '@
 
@@ -87,7 +109,7 @@ try { $folder = $root.GetFolder($folderName) } catch { $folder = $root.CreateFol
 
 foreach ($pair in @(@($offName, $offScript), @($onName, $onScript))) {
   $def = $service.NewTask(0)
-  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1)'
+  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1) [tasks v2]'
   $def.Settings.DisallowStartIfOnBatteries = $false
   $def.Settings.StopIfGoingOnBatteries = $false
   $def.Settings.ExecutionTimeLimit = 'PT1M'

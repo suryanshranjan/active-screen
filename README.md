@@ -86,9 +86,10 @@ This is what puts Windows' own Alt+Tab and three-finger swipe on the screen you'
    ```
 
    It sees Windhawk and asks Windows for permission **once** (click **Yes**). This lets ActiveScreen
-   switch the mod off when you unplug down to one screen and back on when you plug in again
+   close Windhawk when you unplug down to one screen and start it again when you plug in
    ([details](#unplugging-and-plugging-in-a-monitor)). Click *No* and everything else still works;
-   the mod just stays on with one screen.
+   Windhawk just stays running with one screen. (If you set this up with version 1.10, run it once more:
+   the tasks are updated so they close Windhawk completely.)
 
 Windhawk starts with Windows by itself. ActiveScreen notices the mod within a few seconds and leaves
 Alt+Tab to it.
@@ -130,8 +131,10 @@ Only if Windhawk is installed, and only after you click **Yes** on the permissio
 [`windhawk-tasks.ps1`](windhawk-tasks.ps1) as administrator. It adds two scheduled tasks,
 `\ActiveScreen\Windhawk mods off` and `\ActiveScreen\Windhawk mods on`. They run fixed commands that turn
 ActiveScreen's Windhawk mods (*Alt+Tab per monitor*, *Secondary Monitor Pin*) off or back on, and
-note which ones they turned off in `HKLM\SOFTWARE\ActiveScreen`. Your account may only start them,
-not change them. Your other Windhawk mods are never touched.
+note which ones they turned off in `HKLM\SOFTWARE\ActiveScreen`. If no other Windhawk mod of yours is on,
+the "off" task also closes Windhawk completely (`windhawk.exe -exit`), and the "on" task starts it again
+(`windhawk.exe -service-start`). If you use other Windhawk mods, Windhawk keeps running for them and
+they are never touched. Your account may only start these tasks, not change them.
 
 Options: `-SkipTaskbar` leaves the taskbar settings alone, `-SkipWindhawk` skips the Windhawk tasks,
 `-Uninstall` removes everything (see [Uninstall](#uninstall)).
@@ -181,11 +184,12 @@ open the touchpad, taskbar and display settings, or exit.
 
 - **Unplug your second screen**: ActiveScreen switches itself off within a second. It removes its
   keyboard and window hooks and hides its tray icon, so Windows works exactly as if it weren't installed.
-  It also turns its Windhawk mods off, so Windows' own Alt+Tab, swipes and desktops run without them
-  (needs the one-time permission from [step 2](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)).
-  A mod you had turned off yourself stays off.
-- **Plug it back in**: everything comes back on its own within a second or two, including the mods
-  ActiveScreen turned off. Nothing to restart.
+  It also turns its Windhawk mods off and closes Windhawk itself, tray icon included, so Windows' own
+  Alt+Tab, swipes and desktops run without it (needs the one-time permission from
+  [step 2](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)). If you use other Windhawk mods,
+  Windhawk stays open for them. A mod you had turned off yourself stays off.
+- **Plug it back in**: everything comes back on its own within a few seconds, including Windhawk and
+  the mods ActiveScreen turned off. Nothing to restart.
 
 With one screen ActiveScreen stays in the background using no hooks, only waiting for a second screen.
 
@@ -275,8 +279,9 @@ Microsoft offers no setting for it. The closest you can get without replacing Wi
   shortcut it doesn't own.
 - **Windhawk mods with one screen.** Windhawk keeps its mod list under `HKLM`, which ActiveScreen can't
   write. On a change to one screen it starts the `Windhawk mods off` task (`schtasks /run`), which sets
-  `Disabled = 1` on the mods that are on and notes them. With two screens it starts `Windhawk mods on`,
-  which turns back on only those. Windhawk watches that key and loads or unloads mods live.
+  `Disabled = 1` on the mods that are on and notes them, then closes Windhawk if no other mod is on.
+  With two screens it starts `Windhawk mods on`, which turns back on only those and starts Windhawk again
+  if it was the one that closed it. Windhawk watches that key and loads or unloads mods live.
 
 ---
 
