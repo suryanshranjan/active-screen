@@ -405,7 +405,7 @@ namespace ActiveScreen
 
         private static bool KeyDown(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-        private static bool MultiMonitor() { return Native.GetSystemMetrics(Native.SM_CMONITORS) > 1; }
+        private static bool MultiMonitor() { return Monitors.Multi(); }
 
         private bool SafeShouldOpenStartHere()
         {
@@ -448,6 +448,19 @@ namespace ActiveScreen
     }
 
     // ------------------------------------------------------------------ per-screen switcher
+
+    internal static class Monitors
+    {
+        // Built with /define:TESTSINGLE, the app behaves as if one monitor were connected (for testing).
+        public static bool Multi()
+        {
+#if TESTSINGLE
+            return false;
+#else
+            return Native.GetSystemMetrics(Native.SM_CMONITORS) > 1;
+#endif
+        }
+    }
 
     internal sealed class WindowItem
     {
@@ -500,7 +513,7 @@ namespace ActiveScreen
             _gestureMode = false;
             _gestureHide.Stop();
             _monitor = TrayApp.CursorMonitor();
-            _items = BuildList(_monitor);
+            _items = BuildList(_monitor, true);
             IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
             bool fgFirst = _items.Count > 0 && _items[0].Handle == fg;
             if (_items.Count == 0) _selected = -1;
@@ -537,27 +550,53 @@ namespace ActiveScreen
             Stop();
         }
 
-        // One step per swipe; the window switches immediately, the panel shows where you are.
+        // One step per swipe, straight to the window: no panel, like swiping on a Mac.
+        // With a single monitor the swipe is handed to Windows' own app switching instead.
         public void GestureStep(int d)
         {
             if (_active) return;
+            if (!Monitors.Multi()) { NativeSwitchWhenReleased(); return; }
             bool fresh = !_gestureMode || Environment.TickCount - _gestureLast > 1500;
             _gestureLast = Environment.TickCount;
             if (fresh)
             {
                 _gestureMode = true;
                 _monitor = TrayApp.CursorMonitor();
-                _items = BuildList(_monitor);
+                _items = BuildList(_monitor, false);
                 IntPtr fg = Native.GetAncestor(Native.GetForegroundWindow(), Native.GA_ROOT);
                 _selected = _items.Count > 0 && _items[0].Handle == fg ? 0 : -1;
             }
-            if (_items.Count == 0) { _form.ShowOn(_monitor, _items, -1); RestartGestureHide(); return; }
+            if (_items.Count == 0) return;
             if (_selected < 0) _selected = d > 0 ? 0 : _items.Count - 1;
             else _selected = ((_selected + d) % _items.Count + _items.Count) % _items.Count;
             SwitchTo(_items[_selected].Handle);
-            _form.ShowOn(_monitor, _items, _selected);
-            RestartGestureHide();
         }
+
+        // Windows' own quick Alt+Tab, sent once the swipe's Win/Ctrl/Alt keys are released
+        // (sending it while Ctrl is still down would open the sticky Alt+Tab view instead).
+        private void NativeSwitchWhenReleased()
+        {
+            var sw = Stopwatch.StartNew();
+            var t = new System.Windows.Forms.Timer();
+            t.Interval = 10;
+            t.Tick += delegate
+            {
+                bool held = KeyHeld(0x5B) || KeyHeld(0x5C) || KeyHeld(0x11) || KeyHeld(0x12);
+                if (held && sw.ElapsedMilliseconds < 1000) return;
+                t.Stop();
+                t.Dispose();
+                if (held) return;
+                var inputs = new Native.INPUT[4];
+                inputs[0] = Native.Key(0xA4, 0, InputHook.Marker);
+                inputs[1] = Native.Key(0x09, 0, InputHook.Marker);
+                inputs[2] = Native.Key(0x09, Native.KEYEVENTF_KEYUP, InputHook.Marker);
+                inputs[3] = Native.Key(0xA4, Native.KEYEVENTF_KEYUP, InputHook.Marker);
+                Native.SendInput(4, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
+            };
+            t.Start();
+        }
+
+        private static bool KeyHeld(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
 
         private void RestartGestureHide() { _gestureHide.Stop(); _gestureHide.Start(); }
 
@@ -573,7 +612,7 @@ namespace ActiveScreen
 
         private void Ended() { if (EndedOutsideHook != null) EndedOutsideHook(); }
 
-        private List<WindowItem> BuildList(IntPtr monitor)
+        private List<WindowItem> BuildList(IntPtr monitor, bool icons)
         {
             var result = new List<WindowItem>();
             foreach (IntPtr h in _tracker.OrderedWindows())
@@ -582,7 +621,7 @@ namespace ActiveScreen
                 var item = new WindowItem();
                 item.Handle = h;
                 item.Title = Native.GetTitle(h);
-                item.Icon = _icons.Get(h);
+                if (icons) item.Icon = _icons.Get(h);
                 result.Add(item);
             }
             return result;

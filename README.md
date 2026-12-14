@@ -1,4 +1,4 @@
-﻿# ActiveScreen
+# ActiveScreen
 
 **Make each monitor on Windows behave like its own screen, the way a Mac does.**
 
@@ -12,8 +12,8 @@ on every screen. ActiveScreen is a tiny tray app that changes that:
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Windows from all screens | Only windows on the screen your cursor is on |
 | Three-finger swipe left/right | Windows from all screens | Only windows on the screen your cursor is on |
 
-**With only one monitor connected, everything switches itself off** and Windows behaves
-exactly as normal. Unplug your second screen and nothing changes; plug it back in and
+**With only one monitor connected, Windows behaves exactly as normal**: Start, Alt+Tab and
+swipes all use Windows' own behavior and screens. Unplug your second screen and nothing changes; plug it back in and
 ActiveScreen picks up again.
 
 ## Install
@@ -39,8 +39,9 @@ Explorer restarts once while the script runs, so the taskbar disappears for a se
 ## Touchpad swipes on the current screen only
 
 `setup.ps1` sets three-finger **swipe left/right** to send <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>,
-which ActiveScreen turns into "previous/next window on this screen". Each swipe switches straight away and
-the panel shows where you are; keep swiping within about 1.5 seconds to keep moving through the same list.
+which ActiveScreen turns into "previous/next window on this screen". Each swipe switches straight to the
+window, with no extra panel, like a Mac. Keep swiping within about 1.5 seconds to keep moving through the same list.
+With a single monitor, a swipe does Windows' own app switch, as normal.
 Swipe up (Task view) and down (Show desktop) are not changed.
 
 If you had already customised your swipes, the script leaves them alone. Set them yourself in
