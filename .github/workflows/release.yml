@@ -1,0 +1,40 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: build.cmd
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          Copy-Item dist\ActiveScreen.exe, setup.ps1, README.md, LICENSE pkg\
+          Compress-Archive pkg\* ActiveScreen.zip
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ActiveScreen
+          path: |
+            ActiveScreen.zip
+            dist/ActiveScreen.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --generate-notes }
+          gh release upload $env:GITHUB_REF_NAME ActiveScreen.zip dist\ActiveScreen.exe --clobber
