@@ -104,6 +104,14 @@ screens together. Unlike macOS "Displays have separate Spaces", Windows has no p
   screen, the button may have moved, so the next press takes the careful path once (about 0.3 s).
   It then checks the button really opened and corrects itself if not.
 
+## Windows' own switcher on every screen (optional)
+
+Windows always shows its own Alt+Tab and three-finger *Switch apps* view on the main screen. The
+[Windhawk](https://windhawk.net) mod [Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor)
+moves that same switcher, with its look and animation, to the screen your cursor is on and shows only
+that screen's windows. When that mod is installed and on, ActiveScreen notices and leaves Alt+Tab to it;
+Start on the current screen keeps working.
+
 ## If something doesn't work
 
 Each Win press on a non-main screen writes one line to `%LOCALAPPDATA%\ActiveScreen\activescreen.log`

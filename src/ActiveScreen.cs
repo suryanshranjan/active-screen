@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
 
 namespace ActiveScreen
 {
@@ -397,7 +397,7 @@ namespace ActiveScreen
                 return Swallow(vk); // like Windows' Alt+Tab, other keys do nothing while it is open
             }
 
-            if (vk == VK_TAB && alt && !ctrl && !_winHeld && AltTabEnabled && MultiMonitor() && !ForegroundElevated())
+            if (vk == VK_TAB && alt && !ctrl && !_winHeld && AltTabEnabled && MultiMonitor() && !Windhawk.AltTabModOn() && !ForegroundElevated())
             {
                 _switching = true;
                 _maskAltUp = true;
@@ -497,6 +497,32 @@ namespace ActiveScreen
     // Three-finger swipe left/right: Windows' own "Switch apps" (with its animation) on a single
     // screen; Win+Ctrl+Alt+Left/Right (per-screen switching) while more than one screen is connected.
     // Uses the same values Windows Settings writes. A swipe that someone set to anything else is never touched.
+    // The Windhawk mod "Alt+Tab per monitor" makes Windows' own switcher (Alt+Tab and the
+    // three-finger swipe) open on the cursor's screen with only that screen's windows.
+    // When it is installed and on, ActiveScreen leaves Alt+Tab to it.
+    internal static class Windhawk
+    {
+        private const string ModKey = @"SOFTWARE\Windhawk\Engine\Mods\alt-tab-per-monitor";
+        private static int _checked = Environment.TickCount - 60000;
+        private static bool _on;
+
+        public static bool AltTabModOn()
+        {
+            if (unchecked(Environment.TickCount - _checked) < 5000) return _on;
+            _checked = Environment.TickCount;
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(ModKey))
+                {
+                    object d = k == null ? null : k.GetValue("Disabled");
+                    _on = k != null && !(d is int && (int)d != 0);
+                }
+            }
+            catch { _on = false; }
+            return _on;
+        }
+    }
+
     internal static class Swipes
     {
         private const string Key = @"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
