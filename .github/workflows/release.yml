@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory pkg | Out-Null
-          Copy-Item dist\ActiveScreen.exe, setup.ps1, README.md, LICENSE pkg\
+          Copy-Item dist\ActiveScreen.exe, setup.ps1, windhawk-tasks.ps1, README.md, LICENSE pkg\
           Compress-Archive pkg\* ActiveScreen.zip
       - name: Upload artifact
         uses: actions/upload-artifact@v4

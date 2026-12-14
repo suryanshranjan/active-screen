@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.10.0.0")]
 
 namespace ActiveScreen
 {
@@ -139,6 +139,7 @@ namespace ActiveScreen
             _hook.Start();
             _icon.Visible = _hook.Wanted;
             Log.Write(_hook.Wanted ? "started: two or more screens, active" : "started: one screen, inactive");
+            Windhawk.ApplyScreens(_hook.Wanted);
         }
 
         // One screen: no hooks, no tray icon, nothing of ActiveScreen's left in the way.
@@ -151,6 +152,7 @@ namespace ActiveScreen
             _icon.Visible = multi;
             Swipes.Apply(_hook.GestureEnabled && multi);
             Log.Write(multi ? "two or more screens: active" : "one screen: inactive, Windows untouched");
+            Windhawk.ApplyScreens(multi);
         }
 
         private static ToolStripMenuItem Toggle(string text, string setting, bool initial, Action<bool> apply)
@@ -525,9 +527,67 @@ namespace ActiveScreen
     // The Windhawk mod "Alt+Tab per monitor" makes Windows' own switcher (Alt+Tab and the
     // three-finger swipe) open on the cursor's screen with only that screen's windows.
     // When it is installed and on, ActiveScreen leaves Alt+Tab to it.
+    //
+    // With one screen, ActiveScreen also switches its Windhawk mods off (alt-tab-per-monitor,
+    // secondary-monitor-pin) and back on when a second screen is plugged in. Windhawk's mod list
+    // is admin-only, so this goes through two scheduled tasks that windhawk-tasks.ps1 creates
+    // (setup.ps1 runs it). Without those tasks the mods are simply left as they are.
     internal static class Windhawk
     {
-        private const string ModKey = @"SOFTWARE\Windhawk\Engine\Mods\alt-tab-per-monitor";
+        private const string ModsKey = @"SOFTWARE\Windhawk\Engine\Mods\";
+        private const string ModKey = ModsKey + "alt-tab-per-monitor";
+        private const string MarkKey = @"SOFTWARE\ActiveScreen\WindhawkOff";
+        private static readonly string[] OurMods = { "alt-tab-per-monitor", "secondary-monitor-pin" };
+
+        public static void ApplyScreens(bool multi)
+        {
+            try
+            {
+                if (multi && MarkedOff().Length > 0) RunTask("Windhawk mods on");
+                else if (!multi && OurMods.Any(ModOn)) RunTask("Windhawk mods off");
+            }
+            catch (Exception e) { Log.Write("Windhawk: " + e.Message); }
+            _checked = Environment.TickCount - 60000;
+        }
+
+        private static string[] MarkedOff()
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(MarkKey))
+                return k == null ? new string[0] : k.GetValueNames();
+        }
+
+        private static bool ModOn(string id)
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(ModsKey + id))
+            {
+                object d = k == null ? null : k.GetValue("Disabled");
+                return k != null && !(d is int && (int)d != 0);
+            }
+        }
+
+        private static void RunTask(string name)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo("schtasks.exe", "/run /tn \"\\ActiveScreen\\" + name + "\"");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (var p = Process.Start(psi))
+                    {
+                        p.StandardOutput.ReadToEnd();
+                        p.StandardError.ReadToEnd();
+                        p.WaitForExit(10000);
+                        Log.Write(p.ExitCode == 0 ? "Windhawk: ran \"" + name + "\""
+                            : "Windhawk: \"" + name + "\" task missing (run setup.ps1 to add it)");
+                    }
+                }
+                catch (Exception e) { Log.Write("Windhawk: " + e.Message); }
+            });
+        }
         private static int _checked = Environment.TickCount - 60000;
         private static bool _on;
 
@@ -540,7 +600,8 @@ namespace ActiveScreen
                 using (var k = Registry.LocalMachine.OpenSubKey(ModKey))
                 {
                     object d = k == null ? null : k.GetValue("Disabled");
-                    _on = k != null && !(d is int && (int)d != 0);
+                    // Turned off by us for one screen counts as on: the "on" task is bringing it back.
+                    _on = k != null && (!(d is int && (int)d != 0) || MarkedOff().Contains("alt-tab-per-monitor"));
                 }
             }
             catch { _on = false; }

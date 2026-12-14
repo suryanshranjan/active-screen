@@ -79,6 +79,17 @@ This is what puts Windows' own Alt+Tab and three-finger swipe on the screen you'
    | Alt+Tab: Display location | Monitor where the cursor is |
    | Alt+Tab: Windows to show | Cursor's monitor only |
 
+6. Run `setup.ps1` once more (add `-SkipTaskbar` so the taskbar doesn't restart):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SkipTaskbar
+   ```
+
+   It sees Windhawk and asks Windows for permission **once** (click **Yes**). This lets ActiveScreen
+   switch the mod off when you unplug down to one screen and back on when you plug in again
+   ([details](#unplugging-and-plugging-in-a-monitor)). Click *No* and everything else still works;
+   the mod just stays on with one screen.
+
 Windhawk starts with Windows by itself. ActiveScreen notices the mod within a few seconds and leaves
 Alt+Tab to it.
 
@@ -113,9 +124,17 @@ or swipe left/right with three fingers.
 | Copy ActiveScreen to `%LOCALAPPDATA%\ActiveScreen` and start it | files + `HKCU\...\Run\ActiveScreen` |
 | Check PowerToys FancyZones settings, if installed | read only |
 
-It does **not** change touchpad gestures, display settings or anything under `HKLM`.
+It does **not** change touchpad gestures or display settings.
 
-Options: `-SkipTaskbar` leaves the taskbar settings alone, `-Uninstall` removes everything (see [Uninstall](#uninstall)).
+Only if Windhawk is installed, and only after you click **Yes** on the permission prompt, setup runs
+[`windhawk-tasks.ps1`](windhawk-tasks.ps1) as administrator. It adds two scheduled tasks,
+`\ActiveScreen\Windhawk mods off` and `\ActiveScreen\Windhawk mods on`. They run fixed commands that turn
+ActiveScreen's Windhawk mods (*Alt+Tab per monitor*, *Secondary Monitor Pin*) off or back on, and
+note which ones they turned off in `HKLM\SOFTWARE\ActiveScreen`. Your account may only start them,
+not change them. Your other Windhawk mods are never touched.
+
+Options: `-SkipTaskbar` leaves the taskbar settings alone, `-SkipWindhawk` skips the Windhawk tasks,
+`-Uninstall` removes everything (see [Uninstall](#uninstall)).
 
 **ActiveScreen** stores its own settings in `HKCU\Software\ActiveScreen` and writes a short log to
 `%LOCALAPPDATA%\ActiveScreen\activescreen.log` (kept under 64 KB).
@@ -162,9 +181,11 @@ open the touchpad, taskbar and display settings, or exit.
 
 - **Unplug your second screen**: ActiveScreen switches itself off within a second. It removes its
   keyboard and window hooks and hides its tray icon, so Windows works exactly as if it weren't installed.
-  With one screen the Windhawk mod has nothing to move or filter, so Alt+Tab and the swipe look and
-  behave like plain Windows.
-- **Plug it back in**: everything comes back on its own within a second. Nothing to restart.
+  It also turns its Windhawk mods off, so Windows' own Alt+Tab, swipes and desktops run without them
+  (needs the one-time permission from [step 2](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)).
+  A mod you had turned off yourself stays off.
+- **Plug it back in**: everything comes back on its own within a second or two, including the mods
+  ActiveScreen turned off. Nothing to restart.
 
 With one screen ActiveScreen stays in the background using no hooks, only waiting for a second screen.
 
@@ -178,8 +199,19 @@ With one screen ActiveScreen stays in the background using no hooks, only waitin
 | Per-screen swipes without Windhawk | Tray menu → **Per-screen touchpad swipes**. ActiveScreen then sets three-finger swipe left/right to its own shortcut (<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>) while two or more screens are connected, and puts Windows' *Switch apps* back with one screen, on exit and at sign-out. Off by default; the Windhawk mod is the better choice because it keeps Windows' own animation |
 | Smoother laptop screen | Settings → System → Display → Advanced display → choose a higher refresh rate if your screen supports it |
 
-What Windows can't do: virtual desktops (<kbd>Win</kbd>+<kbd>Tab</kbd>) always switch on all screens
-together. Windows has no per-monitor desktops like macOS "Displays have separate Spaces".
+### Switching desktops (four-finger swipe)
+
+Windows has no separate desktops per screen: switching desktops (four-finger swipe left/right, or
+<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>←</kbd>/<kbd>→</kbd>) always switches every screen together, and
+Microsoft offers no setting for it. The closest you can get without replacing Windows' desktops:
+
+- Windhawk → Explore → **Secondary Monitor Pin** (by tafadias) → Install. Windows on your second screen
+  are then shown on every desktop, so a desktop switch changes only the main screen and the second
+  screen stays as it is. Move a window back to the main screen and it belongs to one desktop again.
+  It uses Windows' own *Show this window on all desktops*, keeps Windows' own swipe animation, and
+  unpins its windows when it is turned off. ActiveScreen turns it off with one screen like the other mod.
+- Fully separate desktops on each screen need a tool that replaces Windows' desktops, such as
+  [Actual Virtual Desktops](https://actualtools.com/virtualdesktops) (paid). ActiveScreen doesn't do that.
 
 ---
 
@@ -210,7 +242,10 @@ together. Windows has no per-monitor desktops like macOS "Displays have separate
    The taskbar settings from setup are kept. To undo them: Settings → Personalization → Taskbar →
    Taskbar behaviors → *Show my taskbar apps on* → **All taskbars**.
 
-2. **The Windhawk mod**: Windhawk → the mod → **Remove** (or **Disable** to keep it installed but off).
+   If the Windhawk tasks were added, Windows asks for permission once more to remove them; any mod they
+   had turned off is turned back on first.
+
+2. **The Windhawk mods**: Windhawk → the mod → **Remove** (or **Disable** to keep it installed but off).
    To remove Windhawk itself: Settings → Apps → Installed apps → Windhawk → Uninstall.
 
 ---
@@ -238,6 +273,10 @@ together. Windows has no per-monitor desktops like macOS "Displays have separate
   Windows and shows its own switcher with DWM live previews, ordered by recent use.
 - **Steps aside** when the window in front belongs to an app running as administrator, and for any
   shortcut it doesn't own.
+- **Windhawk mods with one screen.** Windhawk keeps its mod list under `HKLM`, which ActiveScreen can't
+  write. On a change to one screen it starts the `Windhawk mods off` task (`schtasks /run`), which sets
+  `Disabled = 1` on the mods that are on and notes them. With two screens it starts `Windhawk mods on`,
+  which turns back on only those. Windhawk watches that key and loads or unloads mods live.
 
 ---
 
@@ -267,8 +306,9 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a `v
 
 ## Credits
 
-- [Windhawk](https://windhawk.net) by Ramen Software, and the
-  [Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor) mod by L3r0y.
+- [Windhawk](https://windhawk.net) by Ramen Software, the
+  [Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor) mod by L3r0y, and the
+  [Secondary Monitor Pin](https://windhawk.net/mods/secondary-monitor-pin) mod by tafadias.
 
 ## License
 
