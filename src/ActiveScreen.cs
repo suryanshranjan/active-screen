@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 
 namespace ActiveScreen
 {
@@ -728,7 +728,7 @@ namespace ActiveScreen
             return FromWindow(h) ?? Generic();
         }
 
-        private static string ExePathFor(IntPtr h)
+        internal static string ExePathFor(IntPtr h)
         {
             // Store apps live in ApplicationFrameHost; the real app owns the inner CoreWindow.
             if (Native.GetClass(h) == "ApplicationFrameWindow")
@@ -992,6 +992,16 @@ namespace ActiveScreen
 
         private void Loop()
         {
+            // Warm up UI Automation and window enumeration so the first Win press is as quick as the rest.
+            try
+            {
+                IntPtr h = IntPtr.Zero;
+                while ((h = Native.FindWindowEx(IntPtr.Zero, h, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                    AutomationElement.FromHandle(h).FindFirst(TreeScope.Descendants, StartButton);
+                foreach (IntPtr w in WindowTracker.EnumCandidates()) IconCache.ExePathFor(w);
+            }
+            catch { }
+
             while (true)
             {
                 _signal.WaitOne();
@@ -1014,20 +1024,42 @@ namespace ActiveScreen
             return IntPtr.Zero;
         }
 
-        private static void Open(IntPtr monitor)
+        // Where the Start button sat last time, and what the taskbar held then.
+        private sealed class KnownSpot { public int X; public string Layout; }
+        private readonly Dictionary<IntPtr, KnownSpot> _known = new Dictionary<IntPtr, KnownSpot>();
+
+        private void Open(IntPtr monitor)
         {
             IntPtr tray = FindSecondaryTaskbar(monitor);
             if (tray == IntPtr.Zero) { SendPlainWinTap(); return; }
 
+            var mi = new Native.MONITORINFO();
+            mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+            Native.GetMonitorInfo(monitor, ref mi);
+            Native.RECT t;
+            Native.GetWindowRect(tray, out t);
             Native.POINT original;
             Native.GetCursorPos(out original);
-
             AutomationElement root = AutomationElement.FromHandle(tray);
-            AutomationElement button = root.FindFirst(TreeScope.Descendants, StartButton);
 
+            bool bottomDocked = t.Right - t.Left >= t.Bottom - t.Top && t.Top > (mi.rcMonitor.Top + mi.rcMonitor.Bottom) / 2;
+            bool hidden = t.Bottom > mi.rcMonitor.Bottom;
+            string layout = bottomDocked ? Layout(monitor, mi, t) : null;
+
+            KnownSpot spot;
+            if (hidden && bottomDocked && _known.TryGetValue(monitor, out spot) && spot.Layout == layout)
+            {
+                // Fast path, about 0.1 s: click the remembered spot as soon as the taskbar starts sliding in,
+                // instead of waiting about 0.3 s for it to finish.
+                QuickOpen(tray, t, mi, spot.X, original);
+                Confirm(root, monitor, spot.X, layout);
+                return;
+            }
+
+            AutomationElement button = root.FindFirst(TreeScope.Descendants, StartButton);
             if (button == null)
             {
-                // Auto-hidden taskbar: touch its screen edge so it slides in, then click.
+                // Auto-hidden taskbar: touch its screen edge so it slides in.
                 Native.POINT edge = RevealPoint(tray, monitor);
                 Native.SetCursorPos(edge.X, edge.Y);
                 var sw = Stopwatch.StartNew();
@@ -1045,8 +1077,114 @@ namespace ActiveScreen
                 return;
             }
 
+            int x = ClickCenter(button, original);
+            if (bottomDocked) Remember(monitor, x, layout);
+        }
+
+        private static void QuickOpen(IntPtr tray, Native.RECT hiddenRect, Native.MONITORINFO mi, int x, Native.POINT original)
+        {
+            int bottom = mi.rcMonitor.Bottom;
+            Native.SetCursorPos(x, bottom - 1);
+            var sw = Stopwatch.StartNew();
+            Native.RECT r;
+            while (sw.ElapsedMilliseconds < 700)
+            {
+                Native.GetWindowRect(tray, out r);
+                if (r.Top <= bottom - 8) break; // a sliver is visible: the button is under the cursor
+                Thread.Sleep(0);
+            }
+            Native.SetCursorPos(x, bottom - 3);
+            Click();
+            Thread.Sleep(10);
+            Native.SetCursorPos(original.X, original.Y);
+        }
+
+        // Check where the button really is once the taskbar is up, and correct the rare miss.
+        private void Confirm(AutomationElement root, IntPtr monitor, int clickedX, string layout)
+        {
+            var sw = Stopwatch.StartNew();
+            AutomationElement button = null;
+            while (button == null && sw.ElapsedMilliseconds < 900)
+            {
+                Thread.Sleep(15);
+                button = root.FindFirst(TreeScope.Descendants, StartButton);
+            }
+            if (button == null) { _known.Remove(monitor); return; }
+            System.Windows.Rect b = button.Current.BoundingRectangle;
+            int realX = (int)(b.X + b.Width / 2);
+            if (Math.Abs(realX - clickedX) <= b.Width / 3) { Remember(monitor, realX, layout); return; }
+
+            // The click landed beside the button (the taskbar changed in a way we could not see).
+            _known.Remove(monitor);
+            if (!IsOn(button))
+            {
+                Native.POINT now;
+                Native.GetCursorPos(out now);
+                ClickCenter(button, now);
+            }
+            Remember(monitor, realX, layout);
+        }
+
+        private void Remember(IntPtr monitor, int x, string layout)
+        {
+            var spot = new KnownSpot();
+            spot.X = x;
+            spot.Layout = layout;
+            _known[monitor] = spot;
+        }
+
+        private static bool IsOn(AutomationElement button)
+        {
+            try
+            {
+                var tp = (TogglePattern)button.GetCurrentPattern(TogglePattern.Pattern);
+                return tp.Current.ToggleState == ToggleState.On;
+            }
+            catch { return false; }
+        }
+
+        // Everything that moves a centered Start button: screen, scale, taskbar size, and which
+        // windows (so which taskbar buttons) are on that screen.
+        private static string Layout(IntPtr monitor, Native.MONITORINFO mi, Native.RECT tray)
+        {
+            uint dpiX, dpiY;
+            Native.GetDpiForMonitor(monitor, 0, out dpiX, out dpiY);
+            var parts = new List<string>();
+            bool labels = TaskbarShowsLabels();
+            foreach (IntPtr h in WindowTracker.EnumCandidates())
+            {
+                if (Native.MonitorFromWindow(h, Native.MONITOR_DEFAULTTONEAREST) != monitor) continue;
+                string p = IconCache.ExePathFor(h) ?? "?";
+                parts.Add(labels ? p + "|" + Native.GetTitle(h) : p);
+            }
+            parts.Sort(StringComparer.Ordinal);
+            var sb = new StringBuilder();
+            sb.Append(dpiX).Append(';').Append(mi.rcMonitor.Left).Append(',').Append(mi.rcMonitor.Right).Append(';')
+              .Append(tray.Right - tray.Left).Append('x').Append(tray.Bottom - tray.Top).Append(';')
+              .Append(Native.TaskbarSetting("TaskbarAl")).Append(';');
+            foreach (string s in parts) sb.Append(s).Append('\n');
+            return sb.ToString();
+        }
+
+        // When buttons show labels, window titles change their width.
+        private static bool TaskbarShowsLabels()
+        {
+            return Native.TaskbarSetting("MMTaskbarGlomLevel") > 0;
+        }
+
+        private static int ClickCenter(AutomationElement button, Native.POINT restore)
+        {
             System.Windows.Rect r = button.Current.BoundingRectangle;
-            Native.SetCursorPos((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2));
+            int x = (int)(r.X + r.Width / 2);
+            Native.SetCursorPos(x, (int)(r.Y + r.Height / 2));
+            Click();
+            Thread.Sleep(10);
+            Native.SetCursorPos(restore.X, restore.Y);
+            return x;
+        }
+
+        private static void Click()
+        {
             var inputs = new Native.INPUT[2];
             inputs[0].type = Native.INPUT_MOUSE;
             inputs[0].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTDOWN;
@@ -1054,8 +1192,6 @@ namespace ActiveScreen
             inputs[1] = inputs[0];
             inputs[1].u.mi.dwFlags = Native.MOUSEEVENTF_LEFTUP;
             Native.SendInput(2, inputs, Marshal.SizeOf(typeof(Native.INPUT)));
-            Thread.Sleep(15);
-            Native.SetCursorPos(original.X, original.Y);
         }
 
         private static Native.POINT RevealPoint(IntPtr tray, IntPtr monitor)
@@ -1210,6 +1346,15 @@ namespace ActiveScreen
                 finally { CloseHandle(token); }
             }
             finally { CloseHandle(p); }
+        }
+
+        public static int TaskbarSetting(string name)
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"))
+            {
+                object v = k == null ? null : k.GetValue(name);
+                return v is int ? (int)v : 0;
+            }
         }
 
         public static IntPtr GetClassLongPtr(IntPtr h, int index)

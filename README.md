@@ -1,4 +1,4 @@
-# ActiveScreen
+﻿# ActiveScreen
 
 **Make each monitor on Windows behave like its own screen, the way a Mac does.**
 
@@ -10,7 +10,7 @@ on every screen. ActiveScreen is a tiny tray app that changes that:
 | --- | --- | --- |
 | <kbd>Win</kbd> | Start opens on the main screen | Start opens on the screen your cursor is on |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | Windows from all screens | Only windows on the screen your cursor is on |
-| Three-finger swipe | Windows from all screens | Only windows on the screen your cursor is on (one-time setup) |
+| Three-finger swipe left/right | Windows from all screens | Only windows on the screen your cursor is on |
 
 **With only one monitor connected, everything switches itself off** and Windows behaves
 exactly as normal. Unplug your second screen and nothing changes; plug it back in and
@@ -19,7 +19,7 @@ ActiveScreen picks up again.
 ## Install
 
 1. Download `ActiveScreen.zip` from the [latest release](https://github.com/suryanshranjan/active-screen/releases/latest) and unzip it.
-2. Right-click `setup.ps1` → **Run with PowerShell**, or run:
+2. Right-click `setup.ps1` â†’ **Run with PowerShell**, or run:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1
@@ -34,24 +34,20 @@ The script:
 Explorer restarts once while the script runs, so the taskbar disappears for a second.
 
 > The exe isn't code-signed, so Windows SmartScreen may warn you the first time.
-> Choose **More info → Run anyway**, or build it yourself from source (below).
+> Choose **More info â†’ Run anyway**, or build it yourself from source (below).
 
-## Touchpad swipes on the current screen only (one-time setup)
+## Touchpad swipes on the current screen only
 
-Windows doesn't let other apps change what a swipe does, but it can send a keyboard shortcut,
-and ActiveScreen listens for that shortcut.
+`setup.ps1` sets three-finger **swipe left/right** to send <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>,
+which ActiveScreen turns into "previous/next window on this screen". Each swipe switches straight away and
+the panel shows where you are; keep swiping within about 1.5 seconds to keep moving through the same list.
+Swipe up (Task view) and down (Show desktop) are not changed.
 
-1. Open **Settings → Bluetooth & devices → Touchpad → Advanced gestures**
-   (or right-click the ActiveScreen tray icon → *Touchpad settings...*).
-2. Under **Configure three-finger gestures**:
-   - **Swipe left** → *Custom shortcut* → *Start recording* → press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> → *Stop recording*
-   - **Swipe right** → *Custom shortcut* → *Start recording* → press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>→</kbd> → *Stop recording*
+If you had already customised your swipes, the script leaves them alone. Set them yourself in
+**Settings → Bluetooth & devices → Touchpad → Advanced gestures**: Swipe left / Swipe right →
+*Custom shortcut* → *Start recording* → press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd> (or <kbd>→</kbd>).
 
-Each swipe now switches straight to the previous or next window on the screen under your
-cursor, and the panel shows where you are. Keep swiping within about 1.5 seconds to keep
-moving through the same list.
-
-You can also press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> yourself.
+You can also press <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>â†</kbd>/<kbd>â†’</kbd> yourself.
 This shortcut is ActiveScreen's own, so it also works with a single screen.
 
 ## Alt+Tab per screen
@@ -69,10 +65,10 @@ This shortcut is ActiveScreen's own, so it also works with a single screen.
 | What you want | How |
 | --- | --- |
 | Each screen's taskbar shows only that screen's apps | `setup.ps1` does this for you |
-| Taskbar only appears on the screen you're using, like the Mac Dock | Turn on *Automatically hide the taskbar* (Settings → Personalization → Taskbar → Taskbar behaviors). Each screen's taskbar then slides up only when you push the cursor to the bottom of that screen |
-| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) → FancyZones → *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off** |
-| Windows go back to their screen when you re-plug a monitor | Settings → System → Display → Multiple displays → *Remember window locations based on monitor connection* |
-| Move a window to the other screen | <kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>←</kbd>/<kbd>→</kbd> |
+| Taskbar only appears on the screen you're using, like the Mac Dock | Turn on *Automatically hide the taskbar* (Settings â†’ Personalization â†’ Taskbar â†’ Taskbar behaviors). Each screen's taskbar then slides up only when you push the cursor to the bottom of that screen |
+| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) â†’ FancyZones â†’ *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off** |
+| Windows go back to their screen when you re-plug a monitor | Settings â†’ System â†’ Display â†’ Multiple displays â†’ *Remember window locations based on monitor connection* |
+| Move a window to the other screen | <kbd>Win</kbd> + <kbd>Shift</kbd> + <kbd>â†</kbd>/<kbd>â†’</kbd> |
 
 What Windows can't do: virtual desktops (<kbd>Win</kbd>+<kbd>Tab</kbd>) always switch on all
 screens together. Unlike macOS "Displays have separate Spaces", Windows has no per-monitor desktops.
@@ -100,9 +96,12 @@ screens together. Unlike macOS "Displays have separate Spaces", Windows has no p
 ## Speed
 
 - Alt+Tab and swipes: instant.
-- Start on the second screen: about 0.35 s with an auto-hidden taskbar (measured), because the
-  taskbar has to slide in before its Start button can be clicked. With a normal taskbar there's
-  no slide-in, so it's faster.
+- Start on the second screen with an auto-hidden taskbar: about 0.12 s (measured).
+  ActiveScreen remembers where that screen's Start button is and clicks it as soon as the
+  taskbar starts to slide in, instead of waiting for the slide to finish. About 0.09 s of that is
+  Windows' own pause before the taskbar starts to move. Right after windows open or close on that
+  screen, the button may have moved, so the next press takes the careful path once (about 0.3 s).
+  It then checks the button really opened and corrects itself if not.
 
 ## Tray menu
 
