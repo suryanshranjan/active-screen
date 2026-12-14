@@ -38,9 +38,9 @@ function Test-WindhawkTasksPresent {
   return $LASTEXITCODE -eq 0
 }
 function Test-WindhawkTasks {
-  # Present and current: version 2 also closes Windhawk itself with one screen.
+  # Present and current: version 4 (closes Windhawk itself, knows the Task view mod, also as a local mod).
   $xml = & cmd.exe /c 'schtasks.exe /query /tn "\ActiveScreen\Windhawk mods on" /xml 2>nul'
-  return ($LASTEXITCODE -eq 0) -and (($xml -join '') -match 'tasks v2')
+  return ($LASTEXITCODE -eq 0) -and (($xml -join '') -match 'tasks v4')
 }
 function Invoke-WindhawkTasks([string]$arguments) {
   $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList (
@@ -150,8 +150,17 @@ if (Test-Path $fz) {
   $p = (Get-Content $fz -Raw | ConvertFrom-Json).properties
   $active = $p.fancyzones_openWindowOnActiveMonitor.value
   $lastZone = $p.fancyzones_appLastZone_moveWindows.value
+  $general = Get-Content (Join-Path $env:LOCALAPPDATA 'Microsoft\PowerToys\settings.json') -Raw -ErrorAction SilentlyContinue |
+    ConvertFrom-Json -ErrorAction SilentlyContinue
   if ($active -and -not $lastZone) {
-    Write-Host 'PowerToys FancyZones: new windows already open on the active monitor.' -ForegroundColor Green
+    Write-Host 'PowerToys FancyZones: new windows open on the active monitor.' -ForegroundColor Green
+    if ($general -and -not $general.startup) {
+      Write-Host '  But PowerToys does not start with Windows, so after a restart this stops working.' -ForegroundColor Yellow
+      Write-Host '  Open PowerToys > General and turn ON "Run at startup".' -ForegroundColor Yellow
+    }
+    if (-not (Get-Process PowerToys -ErrorAction SilentlyContinue)) {
+      Write-Host '  PowerToys is not running right now: start it from the Start menu.' -ForegroundColor Yellow
+    }
   } else {
     Write-Host 'PowerToys FancyZones: open PowerToys > FancyZones > Window behavior and turn ON' -ForegroundColor Yellow
     Write-Host '  "Move newly created windows to the current active monitor", and turn OFF' -ForegroundColor Yellow

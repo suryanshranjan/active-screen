@@ -13,7 +13,7 @@
     \ActiveScreen\Windhawk mods on   - turns back on only the mods the "off" task turned off,
                                       and starts Windhawk again if the "off" task closed it.
 
-  Mods handled: alt-tab-per-monitor, secondary-monitor-pin. Your other Windhawk mods are
+  Mods handled: alt-tab-per-monitor, task-view-on-cursor-monitor (also as local@ when pasted in), secondary-monitor-pin. Your other Windhawk mods are
   never touched. The tasks run fixed commands as SYSTEM, take no input, and the only thing
   your account may do with them is start them. Windhawk loads and unloads mods live when
   this setting changes, so nothing restarts.
@@ -34,7 +34,7 @@ $common = @'
 $mods = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods'
 $root = 'HKLM:\SOFTWARE\ActiveScreen'
 $mark = "$root\WindhawkOff"
-$ours = 'alt-tab-per-monitor', 'secondary-monitor-pin'
+$ours = 'alt-tab-per-monitor', 'task-view-on-cursor-monitor', 'local@task-view-on-cursor-monitor', 'secondary-monitor-pin'
 $exe = $null
 $svcKey = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Windhawk' -ErrorAction SilentlyContinue
 if ($svcKey -and $svcKey.ImagePath -match '^"?([^"]+?\.exe)') { $exe = $Matches[1] }
@@ -109,7 +109,7 @@ try { $folder = $root.GetFolder($folderName) } catch { $folder = $root.CreateFol
 
 foreach ($pair in @(@($offName, $offScript), @($onName, $onScript))) {
   $def = $service.NewTask(0)
-  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1) [tasks v2]'
+  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1) [tasks v4]'
   $def.Settings.DisallowStartIfOnBatteries = $false
   $def.Settings.StopIfGoingOnBatteries = $false
   $def.Settings.ExecutionTimeLimit = 'PT1M'

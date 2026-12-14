@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.11.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.12.0.0")]
 
 namespace ActiveScreen
 {
@@ -538,7 +538,7 @@ namespace ActiveScreen
         private const string ModsKey = @"SOFTWARE\Windhawk\Engine\Mods\";
         private const string ModKey = ModsKey + "alt-tab-per-monitor";
         private const string MarkKey = @"SOFTWARE\ActiveScreen\WindhawkOff";
-        private static readonly string[] OurMods = { "alt-tab-per-monitor", "secondary-monitor-pin" };
+        private static readonly string[] OurMods = { "alt-tab-per-monitor", "task-view-on-cursor-monitor", "local@task-view-on-cursor-monitor", "secondary-monitor-pin" };
 
         public static void ApplyScreens(bool multi)
         {

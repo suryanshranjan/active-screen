@@ -79,7 +79,14 @@ This is what puts Windows' own Alt+Tab and three-finger swipe on the screen you'
    | Alt+Tab: Display location | Monitor where the cursor is |
    | Alt+Tab: Windows to show | Cursor's monitor only |
 
-6. Run `setup.ps1` once more (add `-SkipTaskbar` so the taskbar doesn't restart):
+6. Recommended: the **Task view on cursor monitor** mod, so a three-finger swipe up (or
+   <kbd>Win</kbd>+<kbd>Tab</kbd>) opens Windows' own Task view on the screen your cursor is on. It's in this
+   repo, not in Windhawk's catalog: open [`windhawk/task-view-on-cursor-monitor.wh.cpp`](windhawk/task-view-on-cursor-monitor.wh.cpp),
+   copy all of it, then in Windhawk click **Create a New Mod**, select all the sample code (<kbd>Ctrl</kbd>+<kbd>A</kbd>),
+   paste, click **Compile Mod**, then **Exit Editing Mode**. It only changes which screen Task view opens on;
+   with one screen it does nothing.
+
+7. Run `setup.ps1` once more (add `-SkipTaskbar` so the taskbar doesn't restart):
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SkipTaskbar
@@ -88,8 +95,8 @@ This is what puts Windows' own Alt+Tab and three-finger swipe on the screen you'
    It sees Windhawk and asks Windows for permission **once** (click **Yes**). This lets ActiveScreen
    close Windhawk when you unplug down to one screen and start it again when you plug in
    ([details](#unplugging-and-plugging-in-a-monitor)). Click *No* and everything else still works;
-   Windhawk just stays running with one screen. (If you set this up with version 1.10, run it once more:
-   the tasks are updated so they close Windhawk completely.)
+   Windhawk just stays running with one screen. (If you set this up with an earlier version, run it once
+   more: the tasks are updated when ActiveScreen learns about new mods.)
 
 Windhawk starts with Windows by itself. ActiveScreen notices the mod within a few seconds and leaves
 Alt+Tab to it.
@@ -130,7 +137,7 @@ It does **not** change touchpad gestures or display settings.
 Only if Windhawk is installed, and only after you click **Yes** on the permission prompt, setup runs
 [`windhawk-tasks.ps1`](windhawk-tasks.ps1) as administrator. It adds two scheduled tasks,
 `\ActiveScreen\Windhawk mods off` and `\ActiveScreen\Windhawk mods on`. They run fixed commands that turn
-ActiveScreen's Windhawk mods (*Alt+Tab per monitor*, *Secondary Monitor Pin*) off or back on, and
+ActiveScreen's Windhawk mods (*Alt+Tab per monitor*, *Task view on cursor monitor*, *Secondary Monitor Pin*) off or back on, and
 note which ones they turned off in `HKLM\SOFTWARE\ActiveScreen`. If no other Windhawk mod of yours is on,
 the "off" task also closes Windhawk completely (`windhawk.exe -exit`), and the "on" task starts it again
 (`windhawk.exe -service-start`). If you use other Windhawk mods, Windhawk keeps running for them and
@@ -199,7 +206,7 @@ With one screen ActiveScreen stays in the background using no hooks, only waitin
 
 | What you want | How |
 | --- | --- |
-| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) → FancyZones → *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off** |
+| New apps open on the screen your cursor is on | [PowerToys](https://aka.ms/installpowertoys) → FancyZones → *Move newly created windows to the current active monitor* **on**, and *Move newly created windows to their last known zone* **off**. Also PowerToys → General → **Run at startup** on, or it stops working after a restart. Windows that are already open stay on their own screen |
 | Per-screen swipes without Windhawk | Tray menu → **Per-screen touchpad swipes**. ActiveScreen then sets three-finger swipe left/right to its own shortcut (<kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd>) while two or more screens are connected, and puts Windows' *Switch apps* back with one screen, on exit and at sign-out. Off by default; the Windhawk mod is the better choice because it keeps Windows' own animation |
 | Smoother laptop screen | Settings → System → Display → Advanced display → choose a higher refresh rate if your screen supports it |
 
@@ -224,6 +231,8 @@ Microsoft offers no setting for it. The closest you can get without replacing Wi
 | Problem | Fix |
 | --- | --- |
 | Three-finger swipe does nothing | Settings → Touchpad → Three-finger gestures → **Swipes** must be *Switch apps and show desktop*, not *Custom* or *Nothing* |
+| New apps open on the other screen | PowerToys must be running (tray icon). Turn on PowerToys → General → **Run at startup** |
+| Swipe up / <kbd>Win</kbd>+<kbd>Tab</kbd> opens Task view on the main screen | Install the **Task view on cursor monitor** mod ([step 2.6](#step-2-install-windhawk-and-the-alttab-per-monitor-mod)) |
 | Swipe or Alt+Tab still appears on the main screen | Open Windhawk and check that **Alt+Tab per monitor** is installed and not disabled. If you just installed it, wait a few seconds |
 | <kbd>Win</kbd> opens Start on the main screen | Check the tray icon is there (it only shows with two or more screens) and **Win key opens Start on this screen** is ticked. Also make sure **Show my taskbar on all displays** is on (Settings → Personalization → Taskbar → Taskbar behaviors) |
 | Start on the second screen sometimes needs a second press | Look at `%LOCALAPPDATA%\ActiveScreen\activescreen.log`: each press records what happened. Please open an issue with those lines |
