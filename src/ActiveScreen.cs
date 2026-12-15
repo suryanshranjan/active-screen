@@ -24,7 +24,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ActiveScreen")]
 [assembly: System.Reflection.AssemblyProduct("ActiveScreen")]
-[assembly: System.Reflection.AssemblyVersion("1.13.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.14.0.0")]
 
 namespace ActiveScreen
 {
@@ -546,8 +546,10 @@ namespace ActiveScreen
         {
             try
             {
-                if (multi && (MarkedOff().Length > 0 || StoppedByUs())) RunTask("Windhawk mods on");
-                else if (!multi && (OurMods.Any(ModOn) || Process.GetProcessesByName("windhawk").Length > 0))
+                bool windhawkRunning = Process.GetProcessesByName("windhawk").Length > 0;
+                if (multi && (MarkedOff().Length > 0 || StoppedByUs() || (ManualByUs() && !windhawkRunning)))
+                    RunTask("Windhawk mods on");
+                else if (!multi && (OurMods.Any(ModOn) || windhawkRunning))
                     RunTask("Windhawk mods off");
             }
             catch (Exception e) { Log.Write("Windhawk: " + e.Message); }
@@ -560,6 +562,17 @@ namespace ActiveScreen
             using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ActiveScreen"))
             {
                 object v = k == null ? null : k.GetValue("WindhawkStopped");
+                return v is int && (int)v != 0;
+            }
+        }
+
+        // The "off" task set Windhawk's service to Manual so it doesn't start with Windows on one
+        // screen. With two screens (also right after sign-in) the "on" task starts it.
+        private static bool ManualByUs()
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ActiveScreen"))
+            {
+                object v = k == null ? null : k.GetValue("WindhawkManual");
                 return v is int && (int)v != 0;
             }
         }

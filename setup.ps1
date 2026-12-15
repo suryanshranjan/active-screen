@@ -38,9 +38,9 @@ function Test-WindhawkTasksPresent {
   return $LASTEXITCODE -eq 0
 }
 function Test-WindhawkTasks {
-  # Present and current: version 4 (closes Windhawk itself, knows the Task view mod, also as a local mod).
+  # Present and current: version 5 (closes Windhawk, keeps it from starting with Windows on one screen).
   $xml = & cmd.exe /c 'schtasks.exe /query /tn "\ActiveScreen\Windhawk mods on" /xml 2>nul'
-  return ($LASTEXITCODE -eq 0) -and (($xml -join '') -match 'tasks v4')
+  return ($LASTEXITCODE -eq 0) -and (($xml -join '') -match 'tasks v5')
 }
 function Invoke-WindhawkTasks([string]$arguments) {
   $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList (

@@ -147,8 +147,9 @@ Only if Windhawk is installed, and only after you click **Yes** on the permissio
 `\ActiveScreen\Windhawk mods off` and `\ActiveScreen\Windhawk mods on`. They run fixed commands that turn
 ActiveScreen's Windhawk mods (*Alt+Tab per monitor*, *Task view on cursor monitor*, *Secondary Monitor Pin*) off or back on, and
 note which ones they turned off in `HKLM\SOFTWARE\ActiveScreen`. If no other Windhawk mod of yours is on,
-the "off" task also closes Windhawk completely (`windhawk.exe -exit`), and the "on" task starts it again
-(`windhawk.exe -service-start`). If you use other Windhawk mods, Windhawk keeps running for them and
+the "off" task also closes Windhawk completely (`windhawk.exe -exit`) and sets its service to *Manual*, so it
+doesn't start with Windows while only one screen is connected. The "on" task starts it again (on plug-in, and
+at sign-in when two screens are connected). Uninstall sets the service back to *Automatic*. If you use other Windhawk mods, Windhawk keeps running for them and
 they are never touched. Your account may only start these tasks, not change them.
 
 Options: `-SkipTaskbar` leaves the taskbar settings alone, `-SkipWindhawk` skips the Windhawk tasks,

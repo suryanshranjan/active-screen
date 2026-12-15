@@ -9,9 +9,11 @@
 
     \ActiveScreen\Windhawk mods off  - turns off the mods below that are on, and notes which.
                                       If no other Windhawk mod is on, it then closes Windhawk
-                                      completely (service and tray icon).
+                                      completely (service and tray icon) and sets its service to
+                                      Manual, so it doesn't start with Windows on one screen.
     \ActiveScreen\Windhawk mods on   - turns back on only the mods the "off" task turned off,
-                                      and starts Windhawk again if the "off" task closed it.
+                                      and starts Windhawk again if the "off" task closed it
+                                      (ActiveScreen also runs it at sign-in with two screens).
 
   Mods handled: alt-tab-per-monitor, task-view-on-cursor-monitor (also as local@ when pasted in), secondary-monitor-pin. Your other Windhawk mods are
   never touched. The tasks run fixed commands as SYSTEM, take no input, and the only thing
@@ -58,6 +60,12 @@ if ($exe -and $others.Count -eq 0 -and $svc -and $svc.Status -eq 'Running') {
   New-ItemProperty $root WindhawkStopped -Value 1 -PropertyType DWord -Force | Out-Null
   & $exe -exit -wait -timeout 15000
 }
+# While ActiveScreen keeps it closed, don't let it start with Windows either.
+$svc = Get-Service Windhawk -ErrorAction SilentlyContinue
+if ($svc -and (Get-ItemProperty $root -ErrorAction SilentlyContinue).WindhawkStopped -and $svc.StartType -eq 'Automatic') {
+  New-ItemProperty $root WindhawkManual -Value 1 -PropertyType DWord -Force | Out-Null
+  Set-Service Windhawk -StartupType Manual
+}
 '@
 $onScript = $common + @'
 
@@ -68,10 +76,12 @@ if (Test-Path $mark) {
     Remove-ItemProperty $mark $n
   }
 }
-if ((Get-ItemProperty $root -ErrorAction SilentlyContinue).WindhawkStopped) {
-  Remove-ItemProperty $root WindhawkStopped
+$state = Get-ItemProperty $root -ErrorAction SilentlyContinue
+if ($state.WindhawkStopped -or $state.WindhawkManual) {
+  if ($state.WindhawkStopped) { Remove-ItemProperty $root WindhawkStopped }
   $svc = Get-Service Windhawk -ErrorAction SilentlyContinue
-  if ($exe -and $svc -and $svc.Status -ne 'Running') { & $exe -service-start }
+  # Start-Service keeps the start type (Manual), so Windhawk still won't start with Windows.
+  if ($svc -and $svc.Status -ne 'Running') { Start-Service Windhawk }
 }
 '@
 
@@ -90,6 +100,9 @@ $root = $service.GetFolder('\')
 
 if ($Remove) {
   Invoke-Inline $onScript
+  if ((Get-ItemProperty 'HKLM:\SOFTWARE\ActiveScreen' -ErrorAction SilentlyContinue).WindhawkManual) {
+    Set-Service Windhawk -StartupType Automatic  # as Windhawk set itself up
+  }
   try {
     $folder = $root.GetFolder($folderName)
     foreach ($t in $offName, $onName) { try { $folder.DeleteTask($t, 0) } catch {} }
@@ -109,7 +122,7 @@ try { $folder = $root.GetFolder($folderName) } catch { $folder = $root.CreateFol
 
 foreach ($pair in @(@($offName, $offScript), @($onName, $onScript))) {
   $def = $service.NewTask(0)
-  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1) [tasks v4]'
+  $def.RegistrationInfo.Description = 'ActiveScreen: ' + $pair[0] + ' (see windhawk-tasks.ps1) [tasks v5]'
   $def.Settings.DisallowStartIfOnBatteries = $false
   $def.Settings.StopIfGoingOnBatteries = $false
   $def.Settings.ExecutionTimeLimit = 'PT1M'
